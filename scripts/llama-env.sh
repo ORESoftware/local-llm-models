@@ -12,3 +12,11 @@ llama_server_bin() {
   fi
   printf '%s\n' "$bin"
 }
+
+# Restrict to documented profiles; avoid numeric overflow and leading-zero ambiguity.
+llama_context_size() {
+  case "${LLM_CONTEXT_SIZE:-131072}" in
+    8192|16384|32768|65536|131072) printf '%s\n' "${LLM_CONTEXT_SIZE:-131072}" ;;
+    *) printf 'error: LLM_CONTEXT_SIZE must be 8192, 16384, 32768, 65536 or 131072\n' >&2; return 1 ;;
+  esac
+}

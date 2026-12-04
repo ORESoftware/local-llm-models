@@ -41,6 +41,54 @@ model_file_info() {
 valid_gguf() {
   [[ $1 == /* && -f $1 && -r $1 ]] && [[ $(head -c 4 "$1") == GGUF ]]
 }
+# Pinned publisher SHA256 values for the exact default files, not Xet hashes.
+# Overrides require an explicit expected digest; never assume model identity by filename.
+verify_model() {
+  local requested=$1 expected=${2:-} actual
+  model_file_info "$requested"
+  valid_gguf "$model_file" || fail "missing or invalid GGUF: $model_file"
+  if [[ -z $expected && $model_file == "$download_dir/$filename" ]]; then
+    case "$requested" in
+      qwen) expected=b860432fed533a378616651e9b5da6d5c675c0de2ab0a6cfebdcf3999c42ce2b ;;
+      kimi) expected=a1a7d865370652221f937163f7e94c99e1f114861335ba4f8666606843f1620f ;;
+    esac
+  fi
+  [[ $expected =~ ^[a-fA-F0-9]{64}$ ]] || fail 'provide the trusted publisher SHA256 as the third argument for this model'
+  expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
+  printf 'Verifying all bytes of %s (no network)\n' "$model_file" >&2
+  if command -v shasum >/dev/null 2>&1; then
+    actual=$(shasum -a 256 < "$model_file") || fail 'SHA256 read failed'
+  else
+    need sha256sum
+    actual=$(sha256sum < "$model_file") || fail 'SHA256 read failed'
+  fi
+  actual=${actual%% *}
+  [[ $actual == "$expected" ]] || fail "SHA256 mismatch: expected $expected; got $actual"
+  printf 'SHA256 verified: %s  %s\n' "$actual" "$model_file"
+}
+smoke_model() (
+  local name=$1 mode=${2:-chat} expected context result payload
+  case "$mode" in chat|tools) ;; *) fail 'smoke mode must be chat or tools';; esac
+  need curl; need jq
+  model_info "$name"
+  ready "$name" || fail "$name is not healthy or model ID does not match"
+  if [[ $name == kimi-pro ]]; then expected=131072; else expected=$(llama_context_size) || exit 1; fi
+  context=$(local_get "$port" /props | jq -er -s 'select(length == 1) | .[0].default_generation_settings.n_ctx | select(type == "number" and . > 0 and floor == .)') || fail 'cannot determine actual server context'
+  [[ $context == "$expected" ]] || fail "actual context $context differs from configured $expected; reconfigure before OpenCode use"
+  printf 'Context verified: %s tokens\n' "$context"
+  if [[ $mode == tools ]]; then
+    payload=$(jq -nc --arg model "$alias" '{model:$model,messages:[{role:"user",content:"Call the echo_value tool with value exactly 42. Do not answer in text."}],tools:[{type:"function",function:{name:"echo_value",description:"Echo an integer",parameters:{type:"object",properties:{value:{type:"integer"}},required:["value"],additionalProperties:false}}}],tool_choice:{type:"function",function:{name:"echo_value"}},temperature:0,max_tokens:512,stream:false}')
+  else
+    payload=$(jq -nc --arg model "$alias" '{model:$model,messages:[{role:"user",content:"Say OK."}],temperature:0,max_tokens:128,stream:false}')
+  fi
+  result=$(curl -q --noproxy '*' -fsS --connect-timeout 5 --max-time 300 -H 'Content-Type: application/json' --data "$payload" "http://127.0.0.1:$port/v1/chat/completions") || fail 'local completion request failed'
+  if [[ $mode == tools ]]; then
+    printf '%s' "$result" | jq -e -s 'length == 1 and (.[0].error == null) and any(.[0].choices[]?.message.tool_calls[]?; .function.name == "echo_value" and (try (.function.arguments | fromjson | .value == 42) catch false))' >/dev/null || fail 'model did not return the expected structured tool call'
+  else
+    printf '%s' "$result" | jq -e -s 'length == 1 and (.[0].error == null) and any(.[0].choices[]?; (.message.content | type == "string" and length > 0))' >/dev/null || fail 'model did not generate usable text'
+  fi
+  printf 'PASS: %s %s inference (local endpoint only)\n' "$name" "$mode"
+)
 download_model() (
   model_file_info "$1"
   if [[ $model_file != "$download_dir/$filename" ]]; then
@@ -145,7 +193,9 @@ start() {
   done
   model_info "$name"
   server=$(llama_server_bin) || return 1
-  args=(--alias "$alias" --ctx-size 131072 --flash-attn on --parallel 1 --jinja --no-mmproj --host 127.0.0.1 --port "$port")
+  local ctx
+  ctx=$(llama_context_size) || return 1
+  args=(--alias "$alias" --ctx-size "$ctx" --flash-attn on --parallel 1 --jinja --no-mmproj --host 127.0.0.1 --port "$port")
   if [[ $name == qwen ]]; then
     args+=(--load-mode mmap --lazy-mode auto --cache-type-k q8_0 --cache-type-v q8_0 --cache-ram 1024)
 
@@ -217,6 +267,8 @@ Usage: scripts/llm.sh COMMAND [MODEL] [ARGS]
   download qwen|kimi|all   Native llama download; no inference (hf backend optional)
   download qwen-uncensored Download alternate Qwen variant explicitly
   model-path MODEL         Print expected local GGUF path
+  verify MODEL [SHA256]    Read all weights and compare to trusted digest
+  smoke qwen|kimi|kimi-pro [chat|tools]  Verify actual context and inference
   start qwen|kimi          Launch using an already-downloaded local GGUF
   stop qwen|kimi           Stop only a verified, managed server
   status                   List readiness/ownership of all three endpoints
@@ -232,6 +284,8 @@ cmd=${1:-help}; target=${2:-qwen}
 case "$cmd" in
   download) [[ $# == 2 ]] || fail "download requires qwen, qwen-uncensored, kimi or all"; if [[ $target == all ]]; then download_model qwen; download_model kimi; else download_model "$target"; fi ;;
   model-path) model_file_info "$target"; printf '%s\n' "$model_file" ;;
+  verify) [[ $# == 2 || $# == 3 ]] || fail 'verify MODEL [SHA256]'; verify_model "$target" "${3:-}" ;;
+  smoke) [[ $# == 2 || $# == 3 ]] || fail 'smoke MODEL [chat|tools]'; smoke_model "$target" "${3:-chat}" ;;
   start|stop) [[ $# == 2 ]] || fail "$cmd requires a model"; "$cmd" "$target" ;;
   status) need curl; need jq; for name in qwen kimi kimi-pro; do model_info "$name"; state=down; if ready "$name"; then state=ready; elif owned "$name"; then state=starting-or-unhealthy; fi; printf '%-10s port=%s %s\n' "$name" "$port" "$state"; done ;;
   wait) need curl; need jq; model_info "$target"; deadline=$((SECONDS+300)); while (( SECONDS < deadline )); do if ready "$target"; then printf '%s ready\n' "$target"; exit 0; fi; if [[ -e "$STATE/$target.pid" ]] && ! owned "$target"; then fail 'server exited; inspect log'; fi; sleep 1; done; fail 'readiness timeout; inspect logs and retry' ;;

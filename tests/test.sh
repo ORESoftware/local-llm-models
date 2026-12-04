@@ -14,7 +14,7 @@ trap cleanup EXIT
 export LLM_STATE_DIR="$TMP/state" OPENCODE_CONFIG_DIR="$TMP/config"
 export MOCK_DIR="$TMP" NVIDIA_API_KEY=nvapi-test-only
 export LLAMA_CPP_DIR="$TMP/source checkout"
-unset LLAMA_SERVER_BIN QWEN_GGUF KIMI_GGUF LLM_DOWNLOAD_BACKEND
+unset LLAMA_SERVER_BIN QWEN_GGUF KIMI_GGUF LLM_DOWNLOAD_BACKEND LLM_CONTEXT_SIZE
 export LLM_MODELS_DIR="$TMP/models"
 mkdir -p "$LLAMA_CPP_DIR/build/bin"
 mkdir -p "$TMP/bin" "$LLM_STATE_DIR"
@@ -32,7 +32,7 @@ case "$url" in
   http://127.0.0.1:*)
     port=${url#http://127.0.0.1:}; port=${port%%/*}
     [[ -f "$MOCK_DIR/$port" ]] || exit 7
-    case "$url" in */health) if [[ -f "$MOCK_DIR/unhealthy-$port" ]]; then echo '{"status":"loading"}'; else echo '{"status":"ok"}'; fi;; */v1/models) jq -n --arg id "$(cat "$MOCK_DIR/$port")" '{data:[{id:$id}]}';; *) exit 1;; esac ;;
+    case "$url" in */health) if [[ -f "$MOCK_DIR/unhealthy-$port" ]]; then echo '{"status":"loading"}'; else echo '{"status":"ok"}'; fi;; */v1/models) jq -n --arg id "$(cat "$MOCK_DIR/$port")" '{data:[{id:$id}]}';; */props) jq -n --argjson ctx "$(cat "$MOCK_DIR/context-$port")" '{default_generation_settings:{n_ctx:$ctx}}';; */v1/chat/completions) if [[ -f "$MOCK_DIR/tool-response" ]]; then echo '{"choices":[{"message":{"tool_calls":[{"function":{"name":"echo_value","arguments":"{\"value\":42}"}}]}}]}'; elif [[ -f "$MOCK_DIR/bad-response" ]]; then echo '{"choices":[{}]}'; else echo '{"choices":[{"message":{"content":"OK"}}]}'; fi;; *) exit 1;; esac ;;
   *) exit 2 ;;
 esac
 MOCK
@@ -118,6 +118,20 @@ llm code qwen mini --prompt 'hello world'
 assert_eq "$(cat "$TMP/opencode-args")" "$(printf '%s\n' mini --standalone --model llamacpp/qwen4-q6 --prompt 'hello world')"
 reject llm code qwen --server https://example.invalid
 pass 'default and explicit interactive mini launch with private server'
+printf 131072 > "$TMP/context-18080"
+llm smoke qwen
+reject llm smoke qwen tools
+touch "$TMP/tool-response"
+llm smoke qwen tools
+rm "$TMP/tool-response"
+touch "$TMP/bad-response"
+reject llm smoke qwen
+rm "$TMP/bad-response"
+printf 32768 > "$TMP/context-18080"
+reject llm smoke qwen
+LLM_CONTEXT_SIZE=32768 llm smoke qwen
+reject env LLM_CONTEXT_SIZE=999 "$ROOT/scripts/llm.sh" smoke qwen
+pass 'smoke validates actual context, generated text and structured tool arguments'
 printf '%s\n' "$$" > "$LLM_STATE_DIR/qwen.pid"
 printf 'wrong fingerprint\n' > "$LLM_STATE_DIR/qwen.identity"
 reject llm stop qwen
@@ -145,6 +159,13 @@ pass 'conflicting provider rejected without modification'
 "$ROOT/scripts/setup.sh" --config-only --replace-managed
 jq -e '.providers.llamacpp.name == "Qwen 4 Q6 - 51 GB - Local" and .providers.other.name == "Existing" and .model == "other/model"' "$OPENCODE_CONFIG_DIR/opencode.json" >/dev/null
 pass 'explicit managed replacement preserves unrelated settings'
+LLM_CONTEXT_SIZE=32768 "$ROOT/scripts/setup.sh" --config-only --replace-managed
+jq -e '.providers.llamacpp.models["qwen4-q6"].limit.context == 32768 and .providers["kimi-local"].models["kimi-linear"].limit.context == 32768 and .providers.nvidia.models["moonshotai/kimi-k3.1-pro"].limit.context == 131072' "$OPENCODE_CONFIG_DIR/opencode.json" >/dev/null
+LLM_CONTEXT_SIZE=8192 "$ROOT/scripts/setup.sh" --config-only --replace-managed
+jq -e '.providers.llamacpp.models["qwen4-q6"].limit.output == 4096' "$OPENCODE_CONFIG_DIR/opencode.json" >/dev/null
+reject env LLM_CONTEXT_SIZE=0008192 "$ROOT/scripts/setup.sh" --config-only --replace-managed
+"$ROOT/scripts/setup.sh" --config-only --replace-managed
+pass 'context profiles synchronize both local providers while cloud stays unchanged'
 cp "$OPENCODE_CONFIG_DIR/opencode.json" "$TMP/before"
 mkdir "$OPENCODE_CONFIG_DIR/.local-llm-config.lock"
 reject "$ROOT/scripts/setup.sh" --config-only --replace-managed
@@ -218,6 +239,16 @@ assert_eq "$(cat "$TMP/hf-downloads")" "$(printf '%s\n' 'lmstudio-community/Qwen
 llm download all
 assert_eq "$(wc -l < "$TMP/hf-downloads" | tr -d ' ')" 2
 pass 'exact downloads are independent, retryable and idempotent'
+digest=$(printf GGUFmock | shasum -a 256 | cut -d ' ' -f 1)
+llm verify qwen "$digest"
+reject llm verify qwen
+reject llm verify qwen invalid
+cp "$(llm model-path qwen)" "$TMP/custom.gguf"
+QWEN_GGUF="$TMP/custom.gguf" llm verify qwen "$digest"
+reject env QWEN_GGUF="$TMP/custom.gguf" "$ROOT/scripts/llm.sh" verify qwen
+printf changed >> "$TMP/custom.gguf"
+reject env QWEN_GGUF="$TMP/custom.gguf" "$ROOT/scripts/llm.sh" verify qwen "$digest"
+pass 'full-file hash verifies bytes and rejects tampering and unidentified overrides'
 # Native backend uses the exact repository/file and links to its returned cache.
 cat > "$LLAMA_CPP_DIR/build/bin/llama" <<'MOCK'
 #!/usr/bin/env bash
@@ -283,4 +314,8 @@ reject llm choose kimi
 [[ ! -e "$TMP/cloud-called" ]]
 llm stop kimi
 pass 'managed Kimi loading blocks cloud fallback'
+LLM_CONTEXT_SIZE=32768 llm start kimi
+assert_eq "$(grep -A1 '^--ctx-size$' "$TMP/llama-args" | tail -1)" 32768
+llm stop kimi
+pass 'context override reaches actual server arguments'
 printf '1..%s\n' "$count"

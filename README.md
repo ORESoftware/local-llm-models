@@ -238,6 +238,38 @@ llm code kimi-pro-local
 
 The tunnel is self-hosted inference but sends your source to your GPU machine, not to NVIDIA. Keep it under your control. Do not bind unauthenticated llama.cpp endpoints to a public interface. The helper refuses small-memory macOS machines and requires a local shard path; GPU memory on Linux must be verified by the operator.
 
+## Weight integrity and live inference verification
+
+Run these after downloads. Verification reads the full GGUF locally and compares its SHA-256 against the recorded publisher digest; it never downloads weights or contacts NVIDIA.
+
+```bash
+./scripts/llm.sh verify qwen
+./scripts/llm.sh verify kimi
+```
+
+Pinned digests are from the [Qwen Q6_K file](https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF/blob/main/Qwen4-35B-A3B-Q6_K.gguf) and [Kimi Q4_K_M file](https://huggingface.co/bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF/blob/main/moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf), recorded December 4, 2026. Other variants/custom paths require an explicit trusted SHA256: `llm verify qwen-uncensored SHA256` or `QWEN_GGUF=/absolute/path.gguf llm verify qwen SHA256`. A hash computed from your own unknown file is not independent verification. The digest is not automatically recomputed during each start/download; run verification before first use and after any change.
+
+### Context profiles and real inference
+
+Keep the default 128K or select a lower profile (8192, 16384, 32768, 65536, 131072) without editing source. Stop the running server first. Export the setting in the same shell before both setup and start; setup updates both local OpenCode provider limits and leaves NVIDIA and the optional tunnel unchanged.
+
+```bash
+export LLM_CONTEXT_SIZE=32768
+./scripts/setup.sh --config-only --replace-managed
+./scripts/llm.sh start qwen
+./scripts/llm.sh wait qwen
+./scripts/llm.sh smoke qwen
+./scripts/llm.sh smoke qwen tools
+./scripts/llm.sh stop qwen
+./scripts/llm.sh start kimi
+./scripts/llm.sh wait kimi
+./scripts/llm.sh smoke kimi
+./scripts/llm.sh smoke kimi tools
+./scripts/llm.sh stop kimi
+```
+
+Repeat with 65536 and 131072 only if the lower profile works. Smoke checks actual reported slot context, completion text, and (when requested) a structured tool call with an exact argument. It never executes a tool or contacts a cloud service. A short smoke test does not prove full-context throughput, long-context correctness or OpenCode agent reliability. Use `memory_pressure` and `sysctl vm.swapusage` during real workloads. For NVIDIA separately, use `llm cloud-check` with your own key.
+
 ## Diagnostics
 
 ```bash
@@ -250,7 +282,7 @@ sysctl vm.swapusage
 df -h ~
 ```
 
-Check `/props` and server logs to verify the actual context allocation; a configured limit is not proof it fits. If allocation fails, stop the server and adjust both `--ctx-size` in `scripts/llm.sh` and the corresponding `limit.context` in `config/opencode.json`, then reapply with `--replace-managed`. A 64K or 32K context is a reasonable fallback. If using a smaller cache quantization, verify model quality and backend support. The scripts do not automatically change your chosen quantization or context. Test real OpenCode tool calls on a disposable repository before allowing autonomous edits.
+Check `/props` and server logs to verify the actual context allocation; a configured limit is not proof it fits. If allocation fails, stop the server, export a smaller `LLM_CONTEXT_SIZE`, and reapply setup with `--replace-managed` as above. A 64K or 32K context is a reasonable fallback. If using a smaller cache quantization, verify model quality and backend support. The scripts do not automatically change your chosen quantization or context. Test real OpenCode tool calls on a disposable repository before allowing autonomous edits.
 
 ## Tests
 
