@@ -33,6 +33,10 @@ Install [Homebrew](https://brew.sh/) if needed, then:
 git clone https://github.com/ORESoftware/local-llm-models.git
 cd local-llm-models
 ./scripts/setup.sh
+brew install uv
+uv tool install huggingface_hub
+export PATH="$HOME/.local/bin:$PATH"
+./scripts/llm.sh download all
 ./scripts/llm.sh start qwen
 ./scripts/llm.sh logs qwen   # Ctrl-C exits the log viewer, not the server
 # In another terminal, from this checkout:
@@ -42,7 +46,7 @@ cd local-llm-models
 
 If using the supplied ZIP before repository publication, unzip and run the same commands from the extracted `local-llm-models` directory instead of cloning.
 
-Setup installs missing `cmake`, `git`, `openssl@3`, `opencode`, and `jq` via Homebrew and builds upstream llama.cpp from source in `~/src/llama.cpp-qwen4`. It does not download model weights; first server start does. `curl`, `lsof`, `ps` and Bash are included with macOS. Reserve approximately 100 GB free SSD space for both local models plus cache/headroom. The launcher uses the source-built binary, not the older Homebrew binary. Check upstream help for the model's lazy-loading flags. No need for Ollama or a cloud subscription to use local models.
+Setup installs missing `cmake`, `git`, `openssl@3`, `opencode`, and `jq` via Homebrew and builds upstream llama.cpp from source in `~/src/llama.cpp-qwen4`. It does not download model weights; run the explicit download command before starting a server. `curl`, `lsof`, `ps` and Bash are included with macOS. Reserve approximately 100 GB free SSD space for both local models plus cache/headroom. The launcher uses the source-built binary, not the older Homebrew binary. Check upstream help for the model's lazy-loading flags. No need for Ollama or a cloud subscription to use local models.
 
 The config uses OpenCode **V2**. Setup writes or merges `~/.config/opencode/opencode.json` (honoring `OPENCODE_CONFIG_DIR` and `XDG_CONFIG_HOME`); existing strict V2 JSON is backed up. Existing unrelated providers and default model are preserved. Conflicting provider IDs, legacy `provider` config, and JSONC files are refused rather than silently overwritten. If your existing V2 config contains earlier versions of these four provider entries, opt in to replacing only those entries:
 
@@ -77,7 +81,7 @@ cmake --build build --config Release -j "$(sysctl -n hw.logicalcpu)"
 
 Stop local inference servers before rebuilding. Run `./scripts/build-llama.sh` again to fetch upstream master and rebuild incrementally. It refuses dirty, divergent, non-master or unrelated checkouts. It does not install over Homebrew or modify PATH. The build prints the exact commit and version. Set `LLAMA_BUILD_JOBS=8` for fewer compiler jobs, `LLAMA_CPP_DIR` for another absolute checkout path, or `LLAMA_SERVER_BIN` to explicitly select an absolute executable. Otherwise the launcher fails if the source-built binary is missing, with no PATH fallback. The dedicated Kimi Pro server helper still uses that server's own llama-server on PATH.
 
-Already built manually at the default path? Use `./scripts/setup.sh --config-only --replace-managed`, then `./scripts/llm.sh start qwen`. The initial model download occurs at startup; the model quantizations and 128K context are unchanged.
+Already built manually at the default path? Use `./scripts/setup.sh --config-only --replace-managed`, then `./scripts/llm.sh start qwen`. Download the weights explicitly before starting; model quantizations and 128K context are unchanged.
 
 ## Run from any project
 
@@ -121,14 +125,28 @@ llm code kimi
 llm stop kimi
 ```
 
-Server defaults: one parallel session, text-only, Metal auto-selection, 128K context. Qwen additionally uses memory-mapped weights, lazy loading, flash attention, Q8 KV caches and a 1 GiB prompt cache limit. Both local servers bind only to `127.0.0.1`. Server lifecycle is serialized with a directory lock. The script never kills externally launched processes; it verifies PID and process identity before sending TERM, and never escalates automatically to KILL. If an unrelated server occupies a model port, stop it yourself. A stale PID record or lock requires inspection before manually removing it; don't remove a live server's record/lock. State and logs default to `~/.local/state/local-llm-models/` (or `LLM_STATE_DIR`). `wait` allows roughly five minutes; for long downloads follow logs and rerun it when needed.
+Server defaults: one parallel session, text-only, Metal auto-selection, 128K context. Qwen additionally uses memory-mapped weights, lazy loading, flash attention, Q8 KV caches and a 1 GiB prompt cache limit. Both local servers bind only to `127.0.0.1`. Server lifecycle is serialized with a directory lock. The script never kills externally launched processes; it verifies PID and process identity before sending TERM, and never escalates automatically to KILL. If an unrelated server occupies a model port, stop it yourself. A stale PID record or lock requires inspection before manually removing it; don't remove a live server's record/lock. State and logs default to `~/.local/state/local-llm-models/` (or `LLM_STATE_DIR`). `wait` allows roughly five minutes for initialization. Download progress is separate. An exited recorded PID is cleared without signalling any process; ambiguous or live PID records are refused.
 
-Model selection/download defaults:
+## Download models without inference
 
-- Qwen: `ggml-org/Qwen4-35B-A3B-GGUF:Q6_K` (the 51 GB variant; no `-old` suffix). If the repository changes or the tag becomes unavailable, obtain the exact Q6_K GGUF from the publisher and set `QWEN_GGUF=/absolute/path/to/model.gguf` when starting. Do not silently substitute a different quantization.
-- Kimi Linear: `bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF:Q4_K_M`; set `KIMI_GGUF=/absolute/path/to/model.gguf` to use a downloaded file without remote model lookup.
+```bash
+brew install uv
+uv tool install huggingface_hub
+export PATH="$HOME/.local/bin:$PATH"
+./scripts/llm.sh download qwen
+./scripts/llm.sh download kimi
+# Or download both:
+./scripts/llm.sh download all
+```
 
-Environment overrides are file paths, not executable shell fragments. For reproducibility, retain the GGUF checksums/revisions when downloading weights; the default HF references track publisher updates and are not immutable pins.
+The current ggml-org listing returned by llama.cpp omitted Q6_K. Use the explicitly named 51.3 GB LM Studio community quantization instead (same base model and Q6_K quantization, different publisher). Kimi uses the 30.1 GB Bartowski Q4_K_M. The downloader uses exact filenames, not inferred quantization tags. It never launches inference.
+
+```bash
+hf download lmstudio-community/Qwen4-35B-A3B-GGUF Qwen4-35B-A3B-Q6_K.gguf --local-dir ~/models/qwen4
+hf download bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf --local-dir ~/models/kimi
+```
+
+Use `llm model-path qwen` or `llm model-path kimi` to locate weights. Startup always uses `-m` with a local file and checks its GGUF signature; no automatic remote lookup or substitution. The signature is not a full integrity check. Hugging Face manages download integrity and resume metadata; preserve publisher checksums and revisions for reproducibility. Set `LLM_MODELS_DIR` to another absolute model root or `QWEN_GGUF` / `KIMI_GGUF` to an explicitly downloaded absolute path. A custom path is never overwritten by the downloader.
 
 ## NVIDIA fallback
 

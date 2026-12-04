@@ -14,7 +14,8 @@ trap cleanup EXIT
 export LLM_STATE_DIR="$TMP/state" OPENCODE_CONFIG_DIR="$TMP/config"
 export MOCK_DIR="$TMP" NVIDIA_API_KEY=nvapi-test-only
 export LLAMA_CPP_DIR="$TMP/source checkout"
-unset LLAMA_SERVER_BIN
+unset LLAMA_SERVER_BIN QWEN_GGUF KIMI_GGUF
+export LLM_MODELS_DIR="$TMP/models"
 mkdir -p "$LLAMA_CPP_DIR/build/bin"
 mkdir -p "$TMP/bin" "$LLM_STATE_DIR"
 export PATH="$TMP/bin:$PATH"
@@ -155,26 +156,40 @@ grep -F 'no log for qwen yet' "$TMP/reject.out" >/dev/null
 rm "$TMP/listener-18080"
 pass 'new port conflict diagnosed without launching or killing anything'
 touch "$TMP/listener-8080" "$TMP/listener-8081"
+reject llm start qwen
+grep -F 'download qwen first' "$TMP/reject.out" >/dev/null
+[[ ! -e "$LLM_STATE_DIR/qwen.pid" ]]
+pass 'startup requires weights and never downloads implicitly'
+cat > "$TMP/bin/hf" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+[[ $# == 5 && $1 == download && $4 == --local-dir ]] || exit 1
+printf '%s/%s\n' "$2" "$3" >> "$MOCK_DIR/hf-downloads"
+[[ ! -e "$MOCK_DIR/hf-fail" ]] || exit 1
+printf 'GGUFmock' > "$5/$3"
+MOCK
+chmod +x "$TMP/bin/hf"
+touch "$TMP/hf-fail"
+reject llm download qwen
+[[ ! -e "$(llm model-path qwen)" ]]
+rm "$TMP/hf-fail" "$TMP/hf-downloads"
+llm download all
+assert_eq "$(cat "$TMP/hf-downloads")" "$(printf '%s\n' 'lmstudio-community/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q6_K.gguf' 'bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF/moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf')"
+[[ ! -e "$LLM_STATE_DIR/qwen.pid" && ! -e "$LLM_STATE_DIR/kimi.pid" ]]
+llm download all
+assert_eq "$(wc -l < "$TMP/hf-downloads" | tr -d ' ')" 2
+pass 'exact downloads are independent, retryable and idempotent'
+# Simulate a previously exited process without signalling any process.
+printf '99999999\n' > "$LLM_STATE_DIR/qwen.pid"
+printf 'previous process\n' > "$LLM_STATE_DIR/qwen.identity"
 llm start qwen
 [[ -s "$LLM_STATE_DIR/qwen.pid" ]]
 grep -F "$LLAMA_CPP_DIR/build/bin/llama-server" "$LLM_STATE_DIR/qwen.identity" >/dev/null
 assert_eq "$(grep -A1 '^--ctx-size$' "$TMP/llama-args" | tail -1)" 131072
-assert_eq "$(grep -A1 '^-hf$' "$TMP/llama-args" | tail -1)" ggml-org/Qwen4-35B-A3B-GGUF:Q6_K
+assert_eq "$(grep -A1 '^-m$' "$TMP/llama-args" | tail -1)" "$(llm model-path qwen)"
+if grep -Fx -- '-hf' "$TMP/llama-args"; then exit 1; fi
 assert_eq "$(grep -A1 '^--host$' "$TMP/llama-args" | tail -1)" 127.0.0.1
-assert_eq "$(grep -A1 '^--port
-reject llm start kimi
-pass 'second heavyweight local model blocked'
-llm stop qwen
-[[ ! -e "$LLM_STATE_DIR/qwen.pid" ]]
-pass 'managed server terminates and state clears'
-llm start kimi
-rm -f "$TMP/cloud-called"
-reject llm choose kimi
-[[ ! -e "$TMP/cloud-called" ]]
-llm stop kimi
-pass 'managed Kimi loading blocks cloud fallback'
-printf '1..%s\n' "$count"
- "$TMP/llama-args" | tail -1)" 18080
+assert_eq "$(grep -A1 '^--port$' "$TMP/llama-args" | tail -1)" 18080
 pass 'managed server launched on new port despite occupied legacy ports'
 reject llm start kimi
 pass 'second heavyweight local model blocked'

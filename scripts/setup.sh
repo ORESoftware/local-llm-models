@@ -35,4 +35,4 @@ else
   cp "$ROOT/config/opencode.json" "$TMP"
 fi
 mv "$TMP" "$FILE"
-printf 'Configured %s\nRun scripts/llm.sh start qwen, then scripts/llm.sh wait qwen.\n' "$FILE"
+printf 'Configured %s\nInstall hf (brew install uv; uv tool install huggingface_hub), then run scripts/llm.sh download all.\nRun scripts/llm.sh start qwen, then scripts/llm.sh wait qwen.\n' "$FILE"

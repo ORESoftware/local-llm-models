@@ -11,12 +11,55 @@ fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "missing $1; run scripts/setup.sh"; }
 model_info() {
   case "$1" in
-    qwen) port=18080; alias=qwen4-q6; repo=ggml-org/Qwen4-35B-A3B-GGUF:Q6_K; provider=llamacpp ;;
-    kimi) port=18081; alias=kimi-linear; repo=bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF:Q4_K_M; provider=kimi-local ;;
-    kimi-pro) port=18082; alias=kimi-k3-pro; repo=; provider=kimi-pro-local ;;
+    qwen) port=18080; alias=qwen4-q6; provider=llamacpp ;;
+    kimi) port=18081; alias=kimi-linear; provider=kimi-local ;;
+    kimi-pro) port=18082; alias=kimi-k3-pro; provider=kimi-pro-local ;;
     *) fail "unknown model: $1" ;;
   esac
 }
+model_file_info() {
+  local root=${LLM_MODELS_DIR:-$HOME/models}
+  [[ $root == /* ]] || fail 'LLM_MODELS_DIR must be absolute'
+  case "$1" in
+    qwen) download_repo=lmstudio-community/Qwen4-35B-A3B-GGUF; download_dir=$root/qwen4; filename=Qwen4-35B-A3B-Q6_K.gguf; model_file=${QWEN_GGUF:-$download_dir/$filename} ;;
+    kimi) download_repo=bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF; download_dir=$root/kimi; filename=moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf; model_file=${KIMI_GGUF:-$download_dir/$filename} ;;
+    *) fail 'download supports qwen, kimi or all (full Kimi Pro is for a dedicated server)' ;;
+  esac
+}
+valid_gguf() {
+  [[ $1 == /* && -f $1 && -r $1 ]] && [[ $(head -c 4 "$1") == GGUF ]]
+}
+download_model() (
+  model_file_info "$1"
+  if [[ $model_file != "$download_dir/$filename" ]]; then
+    valid_gguf "$model_file" || fail "custom GGUF missing or invalid: $model_file; download it yourself or unset override"
+    printf '%s\n' "$model_file"
+    exit 0
+  fi
+  if valid_gguf "$model_file"; then printf 'Already downloaded: %s\n' "$model_file"; exit 0; fi
+  if [[ -e $model_file ]]; then fail "existing file is not GGUF: $model_file; inspect it before retrying"; fi
+  need hf
+  mkdir -p "$download_dir"
+  printf 'Downloading %s/%s to %s\n' "$download_repo" "$filename" "$download_dir" >&2
+  hf download "$download_repo" "$filename" --local-dir "$download_dir"
+  valid_gguf "$model_file" || fail "download did not produce a GGUF: $model_file"
+  printf 'Downloaded: %s\n' "$model_file"
+)
+# Only discard state for a recorded PID which has actually disappeared.
+# Never signal a PID during cleanup; refuse ambiguous/live or malformed records.
+clear_dead_state() {
+  local name=$1 old_pid
+  if [[ ! -e "$STATE/$name.pid" && ! -e "$STATE/$name.identity" ]]; then return 0; fi
+  [[ -f "$STATE/$name.pid" && -f "$STATE/$name.identity" ]] || fail "incomplete state for $name; inspect manually"
+  read -r old_pid < "$STATE/$name.pid" || fail "invalid PID record for $name"
+  [[ $old_pid =~ ^[1-9][0-9]*$ ]] || fail "invalid PID record for $name"
+  if ps -p "$old_pid" -o pid= >/dev/null 2>&1 || kill -0 "$old_pid" 2>/dev/null; then
+    fail "unverified/live PID $old_pid for $name; inspect manually"
+  fi
+  rm -f "$STATE/$name.pid" "$STATE/$name.identity"
+  printf 'Cleared exited server state for %s (PID %s)\n' "$name" "$old_pid" >&2
+}
+
 local_get() { curl -q --noproxy '*' -fsS --connect-timeout 2 --max-time 4 "http://127.0.0.1:$1$2"; }
 ready() (
   model_info "$1"
@@ -50,7 +93,7 @@ start() {
   model_info "$name"
   if owned "$name"; then printf '%s already started (PID %s)\n' "$name" "$pid"; return; fi
   if ready "$name"; then printf '%s already running externally; not adopted\n' "$name"; return; fi
-  [[ ! -e "$STATE/$name.pid" && ! -e "$STATE/$name.identity" ]] || fail "stale or unverified PID state for $name; inspect and remove records manually"
+  clear_dead_state "$name"
   for other in qwen kimi; do
     if owned "$other"; then
       fail "$other has a managed process (PID $pid); stop it first"
@@ -65,13 +108,13 @@ start() {
   server=$(llama_server_bin) || return 1
   args=(--alias "$alias" --ctx-size 131072 --flash-attn on --parallel 1 --jinja --no-mmproj --host 127.0.0.1 --port "$port")
   if [[ $name == qwen ]]; then
-    model_file=${QWEN_GGUF:-}
     args+=(--load-mode mmap --lazy-mode auto --cache-type-k q8_0 --cache-type-v q8_0 --cache-ram 1024)
-  else
-    model_file=${KIMI_GGUF:-}
+
   fi
-  if [[ -n $model_file ]]; then [[ -f $model_file ]] || fail "GGUF file missing: $model_file"; args+=(-m "$model_file"); else args+=(-hf "$repo"); fi
-  printf 'Starting %s; first launch can download large weights. Log: %s\n' "$name" "$STATE/$name.log" >&2
+  model_file_info "$name"
+  valid_gguf "$model_file" || fail "GGUF missing or invalid: $model_file; run scripts/llm.sh download $name first"
+  args+=(-m "$model_file")
+  printf 'Starting %s using downloaded local weights. Log: %s\n' "$name" "$STATE/$name.log" >&2
   nohup "$server" "${args[@]}" </dev/null >>"$STATE/$name.log" 2>&1 &
   local child=$! snapshot
   # Let the shell exec the server before capturing its identity.
@@ -86,7 +129,7 @@ stop() {
   local name=$1 n
   model_info "$name"; lock
   if ! owned "$name"; then
-    if [[ -e "$STATE/$name.pid" || -e "$STATE/$name.identity" ]]; then fail 'PID state is stale or unverified; inspect it manually'; fi
+    clear_dead_state "$name"
     if ready "$name"; then fail 'external server is not managed; stop it yourself'; fi
     printf '%s is not managed/running\n' "$name"; return
   fi
@@ -130,7 +173,9 @@ choose() {
 }
 usage() { cat <<'HELP'
 Usage: scripts/llm.sh COMMAND [MODEL] [ARGS]
-  start qwen|kimi          Launch a single local server (downloads if needed)
+  download qwen|kimi|all   Download exact GGUF files without running inference
+  model-path qwen|kimi     Print expected local GGUF path
+  start qwen|kimi          Launch using an already-downloaded local GGUF
   stop qwen|kimi           Stop only a verified, managed server
   status                   List readiness/ownership of all three endpoints
   wait qwen|kimi|kimi-pro  Wait up to 300s for health and exact model ID
@@ -143,6 +188,8 @@ HELP
 }
 cmd=${1:-help}; target=${2:-qwen}
 case "$cmd" in
+  download) [[ $# == 2 ]] || fail "download requires qwen, kimi or all"; if [[ $target == all ]]; then download_model qwen; download_model kimi; else download_model "$target"; fi ;;
+  model-path) model_file_info "$target"; printf '%s\n' "$model_file" ;;
   start|stop) [[ $# == 2 ]] || fail "$cmd requires a model"; "$cmd" "$target" ;;
   status) need curl; need jq; for name in qwen kimi kimi-pro; do model_info "$name"; state=down; if ready "$name"; then state=ready; elif owned "$name"; then state=starting-or-unhealthy; fi; printf '%-10s port=%s %s\n' "$name" "$port" "$state"; done ;;
   wait) need curl; need jq; model_info "$target"; deadline=$((SECONDS+300)); while (( SECONDS < deadline )); do if ready "$target"; then printf '%s ready\n' "$target"; exit 0; fi; if [[ -e "$STATE/$target.pid" ]] && ! owned "$target"; then fail 'server exited; inspect log'; fi; sleep 1; done; fail 'readiness timeout; inspect logs and retry' ;;
