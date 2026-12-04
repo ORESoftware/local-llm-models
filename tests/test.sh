@@ -324,12 +324,31 @@ if grep -Fx -- '-hf' "$TMP/llama-args"; then exit 1; fi
 assert_eq "$(grep -A1 '^--host$' "$TMP/llama-args" | tail -1)" 127.0.0.1
 assert_eq "$(grep -A1 '^--port$' "$TMP/llama-args" | tail -1)" 18080
 pass 'managed server launched on new port despite occupied legacy ports'
-reject llm start kimi
-pass 'second heavyweight local model blocked'
+qpid=$(cat "$LLM_STATE_DIR/qwen.pid")
+printf 'old remote model error\n' > "$LLM_STATE_DIR/kimi.log"
+llm start kimi
+kpid=$(cat "$LLM_STATE_DIR/kimi.pid")
+[[ $qpid != "$kpid" ]]
+kill -0 "$qpid" "$kpid"
+assert_eq "$(grep -A1 '^-m$' "$TMP/llama-args" | tail -1)" "$(llm model-path kimi)"
+assert_eq "$(grep -A1 '^--port$' "$TMP/llama-args" | tail -1)" 18081
+grep -F "Local GGUF: $(llm model-path kimi)" "$LLM_STATE_DIR/kimi.log" >/dev/null
+if grep -F 'old remote model error' "$LLM_STATE_DIR/kimi.log"; then exit 1; fi
+grep -F 'old remote model error' "$LLM_STATE_DIR"/kimi.log.previous.* >/dev/null
+pass 'both managed models run independently with exact local files and fresh logs'
 llm stop qwen
 [[ ! -e "$LLM_STATE_DIR/qwen.pid" ]]
-pass 'managed server terminates and state clears'
-llm start kimi
+kill -0 "$kpid"
+pass 'stopping Qwen leaves Kimi running'
+# Reproduce starting Qwen while Kimi is already managed.
+llm start qwen
+assert_eq "$(grep -A1 '^-m$' "$TMP/llama-args" | tail -1)" "$(llm model-path qwen)"
+assert_eq "$(grep -A1 '^--port$' "$TMP/llama-args" | tail -1)" 18080
+grep -F "Local GGUF: $(llm model-path qwen)" "$LLM_STATE_DIR/qwen.log" >/dev/null
+kill -0 "$kpid"
+llm stop qwen
+kill -0 "$kpid"
+pass 'Qwen can start while Kimi runs, using the verified Qwen directory'
 rm -f "$TMP/cloud-called"
 reject llm choose kimi
 [[ ! -e "$TMP/cloud-called" ]]
@@ -339,4 +358,9 @@ LLM_CONTEXT_SIZE=32768 llm start kimi
 assert_eq "$(grep -A1 '^--ctx-size$' "$TMP/llama-args" | tail -1)" 32768
 llm stop kimi
 pass 'context override reaches actual server arguments'
+LLM_CONTEXT_SIZE=8192 llm start all
+kill -0 "$(cat "$LLM_STATE_DIR/qwen.pid")" "$(cat "$LLM_STATE_DIR/kimi.pid")"
+llm stop all
+[[ ! -e "$LLM_STATE_DIR/qwen.pid" && ! -e "$LLM_STATE_DIR/kimi.pid" ]]
+pass 'start and stop all manage both independent endpoints'
 printf '1..%s\n' "$count"

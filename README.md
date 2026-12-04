@@ -32,7 +32,7 @@ flowchart TD
     N --> A[Remote HTTPS API / NVIDIA_API_KEY]
 ```
 
-**Run only one heavyweight local model at a time on the 48 GB Mac.** Both local models can be stored on disk (~81 GB combined); stop one before starting the other. Lazy loading and memory mapping may reduce resident weight memory, but context caches and runtime buffers still need memory. The configured 128K context is a target, not a demonstrated fit. Full Kimi Pro is not a laptop download. NVIDIA quotas, access and charges depend on the account.
+**Both local servers can be launched and managed independently.** The models occupy ~81 GB on disk; combined inference on a 48 GB Mac is experimental and may exhaust memory even at a reduced context. Prefer one model for sustained inference if memory pressure is high. Lazy loading and memory mapping may reduce resident weight memory, but context caches and runtime buffers still need memory. The configured 128K context is a target, not a demonstrated fit. Full Kimi Pro is not a laptop download. NVIDIA quotas, access and charges depend on the account.
 
 ### Daily commands
 
@@ -139,6 +139,18 @@ llm code qwen run 'Explain this repo'   # non-interactive OpenCode run
 `LLM_OFFLINE=1` disables cloud selection/probes and missing-weight downloads **in this launcher**, not all OpenCode networking, MCP tools, plugins or manual model switching. For fully offline inference, use already-downloaded model files and disconnect networking as appropriate. Do not manually switch to cloud for confidential code. A cloud selection can send prompts, file contents and tool context to the provider. Review its terms first.
 
 ## Local server control
+
+Start both verified local models without changing their directories or downloading again:
+
+```bash
+./scripts/llm.sh model-path qwen
+./scripts/llm.sh model-path kimi
+./scripts/llm.sh start all
+./scripts/llm.sh status
+```
+
+Or start just Qwen while Kimi is already running with `./scripts/llm.sh start qwen`. Stop one or both with `stop qwen`, `stop kimi`, or `stop all`. Both endpoints are allowed; neither start command stops the other. The launcher prints the exact local GGUF path and rotates each old log before a new launch, preserving it as `MODEL.log.previous.*`. A blocked start does not produce a new server log. If a running server was launched with different settings, stop and restart that model to apply changes. Consider a reduced context profile and monitor memory pressure when running both.
+
 
 Ports 18080 (Qwen), 18081 (Kimi Linear), and 18082 (Kimi Pro) are dedicated to this environment. Older versions used 8080–8082, which can conflict with unrelated services. After pulling this update, run `./scripts/setup.sh --config-only --replace-managed` to migrate the four managed OpenCode providers. Stop any old managed inference servers before starting the new ones; external processes are never terminated by these scripts. If you use an SSH tunnel for Kimi Pro, update both tunnel endpoints to 18082 (or explicitly map the new local port to your old server port).
 

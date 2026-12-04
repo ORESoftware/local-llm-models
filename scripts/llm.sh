@@ -172,23 +172,25 @@ start() {
   local name=$1 other model_file server
   case "$name" in qwen|kimi) ;; *) fail 'start supports qwen or kimi; full Kimi belongs on a dedicated server' ;; esac
   need lsof; need nohup; need jq; need curl
-  lock
   model_info "$name"
-  if owned "$name"; then printf '%s already started (PID %s)\n' "$name" "$pid"; return; fi
+  model_file_info "$name"
+  printf 'Requested local GGUF: %s\n' "$model_file" >&2
+  lock
+  if owned "$name"; then
+    printf '%s already started (PID %s); existing process arguments:\n' "$name" "$pid"
+    identity "$pid"
+    return
+  fi
   if ready "$name"; then printf '%s already running externally; not adopted\n' "$name"; return; fi
   clear_dead_state "$name"
-  for other in qwen kimi; do
-    if owned "$other"; then
-      fail "$other has a managed process (PID $pid); stop it first"
-    fi
-    clear_dead_state "$other"
-    if (model_info "$other"; listener "$port"); then
-      model_info "$other"
-      lsof -nP -iTCP:"$port" -sTCP:LISTEN >&2 || true
-      fail "$other port $port is occupied; inspect the listener (external processes are never killed)"
-    fi
-  done
-  model_info "$name"
+  if listener "$port"; then
+    lsof -nP -iTCP:"$port" -sTCP:LISTEN >&2 || true
+    fail "$name port $port is occupied; inspect the listener (external processes are never killed)"
+  fi
+  case "$name" in qwen) other=kimi;; kimi) other=qwen;; esac
+  if owned "$other" || (model_info "$other"; listener "$port"); then
+    printf 'Warning: %s may already be running. Both endpoints are allowed, but combined memory pressure can be severe; monitor memory_pressure and swap.\n' "$other" >&2
+  fi
   server=$(llama_server_bin) || return 1
   local ctx
   ctx=$(llama_context_size) || return 1
@@ -197,12 +199,20 @@ start() {
     args+=(--load-mode mmap --lazy-mode auto --cache-type-k q8_0 --cache-type-v q8_0 --cache-ram 1024)
 
   fi
-  model_file_info "$name"
   valid_gguf "$model_file" || fail "GGUF missing or invalid: $model_file; run scripts/llm.sh download $name first"
   args+=(-m "$model_file")
-  printf 'Starting %s using downloaded local weights. Log: %s\n' "$name" "$STATE/$name.log" >&2
+  local log="$STATE/$name.log" archived
+  [[ ! -L $log ]] || fail "refusing symlink log: $log"
+  if [[ -e $log ]]; then
+    [[ -f $log ]] || fail "invalid log file: $log"
+    archived=$(mktemp "$STATE/$name.log.previous.XXXXXX")
+    mv -f "$log" "$archived" || fail "could not archive old log"
+    printf 'Previous log archived: %s\n' "$archived" >&2
+  fi
+  printf 'Started at %s\nLocal GGUF: %s\nContext: %s\nEndpoint: http://127.0.0.1:%s/v1\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$model_file" "$ctx" "$port" > "$log"
+  printf 'Starting %s using %s (context %s, port %s). Log: %s\n' "$name" "$model_file" "$ctx" "$port" "$log" >&2
   llama_clean_env inference
-  nohup "${clean_env[@]}" "$server" "${args[@]}" </dev/null >>"$STATE/$name.log" 2>&1 &
+  nohup "${clean_env[@]}" "$server" "${args[@]}" </dev/null >>"$log" 2>&1 &
   local child=$! snapshot
   # Let the shell exec the server before capturing its identity.
   sleep 1
@@ -266,8 +276,8 @@ Usage: scripts/llm.sh COMMAND [MODEL] [ARGS]
   model-path MODEL         Print expected local GGUF path
   verify MODEL [SHA256]    Read all weights and compare to trusted digest
   smoke qwen|kimi|kimi-pro [chat|tools]  Verify actual context and inference
-  start qwen|kimi          Launch using an already-downloaded local GGUF
-  stop qwen|kimi           Stop only a verified, managed server
+  start qwen|kimi|all      Launch local GGUF server(s); independent ports
+  stop qwen|kimi|all       Stop only verified, managed servers
   status                   List readiness/ownership of all three endpoints
   wait qwen|kimi|kimi-pro  Wait up to 300s for health and exact model ID
   logs qwen|kimi           Follow managed server log
@@ -283,10 +293,10 @@ case "$cmd" in
   model-path) model_file_info "$target"; printf '%s\n' "$model_file" ;;
   verify) [[ $# == 2 || $# == 3 ]] || fail 'verify MODEL [SHA256]'; verify_model "$target" "${3:-}" ;;
   smoke) [[ $# == 2 || $# == 3 ]] || fail 'smoke MODEL [chat|tools]'; smoke_model "$target" "${3:-chat}" ;;
-  start|stop) [[ $# == 2 ]] || fail "$cmd requires a model"; "$cmd" "$target" ;;
+  start|stop) [[ $# == 2 ]] || fail "$cmd requires a model"; if [[ $target == all ]]; then ("$cmd" qwen); ("$cmd" kimi); else "$cmd" "$target"; fi ;;
   status) need curl; need jq; for name in qwen kimi kimi-pro; do model_info "$name"; state=down; if ready "$name"; then state=ready; elif owned "$name"; then state=starting-or-unhealthy; fi; printf '%-10s port=%s %s\n' "$name" "$port" "$state"; done ;;
   wait) need curl; need jq; model_info "$target"; deadline=$((SECONDS+300)); while (( SECONDS < deadline )); do if ready "$target"; then printf '%s ready\n' "$target"; exit 0; fi; if [[ -e "$STATE/$target.pid" ]] && ! owned "$target"; then fail 'server exited; inspect log'; fi; sleep 1; done; fail 'readiness timeout; inspect logs and retry' ;;
-  logs) model_info "$target"; [[ -f "$STATE/$target.log" ]] || fail "no log for $target yet; run start $target successfully first"; exec tail -n 100 -f "$STATE/$target.log" ;;
+  logs) model_info "$target"; [[ -f "$STATE/$target.log" ]] || fail "no log for $target yet; run start $target successfully first"; if ! owned "$target"; then printf 'Warning: %s is not a verified running managed process; showing its last launch attempt.\n' "$target" >&2; fi; exec tail -n 100 -f "$STATE/$target.log" ;;
   server-bin) llama_server_bin ;;
   cloud-check) cloud_check ;;
   choose) need curl; need jq; choose "$target" ;;
