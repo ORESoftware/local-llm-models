@@ -286,6 +286,9 @@ Check `/props` and server logs to verify the actual context allocation; a config
 
 ## Tests
 
+The separate [real llama.cpp smoke workflow](.github/workflows/native-smoke.yml) builds the pinned upstream revision `16daf82ee2e909d2432a1fecbe294f9d764991e3`, downloads the public 19 MB `stories15M-q4_0.gguf` fixture, verifies its publisher SHA-256, checks cache path reuse, starts a real CPU server and requests actual generated tokens. It requires no credentials or large weights. This tests the native engine's plumbing, not Qwen/Kimi model quality, Metal acceleration or OpenCode tool calling. Run locally with `bash tests/native-smoke.sh "$HOME/src/llama.cpp-qwen4/build/bin"` if port 19090 is free.
+
+
 ```bash
 ./tests/test.sh
 ```

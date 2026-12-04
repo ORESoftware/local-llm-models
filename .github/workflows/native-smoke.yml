@@ -1,0 +1,30 @@
+name: Real llama.cpp smoke
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/native-smoke.yml'
+      - 'tests/native-smoke.sh'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Fetch exact upstream source
+        run: |
+          git init "$RUNNER_TEMP/llama-source"
+          git -C "$RUNNER_TEMP/llama-source" remote add origin https://github.com/ggml-org/llama.cpp.git
+          git -C "$RUNNER_TEMP/llama-source" fetch --depth=1 origin 16daf82ee2e909d2432a1fecbe294f9d764991e3
+          git -C "$RUNNER_TEMP/llama-source" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/llama-source" rev-parse HEAD)" = 16daf82ee2e909d2432a1fecbe294f9d764991e3
+      - name: Build pinned native downloader and CPU server
+        run: |
+          cmake -S "$RUNNER_TEMP/llama-source" -B "$RUNNER_TEMP/llama-build" -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_OPENSSL=ON
+          cmake --build "$RUNNER_TEMP/llama-build" --target llama-app llama-server -j 4
+      - name: Exercise real downloader, cache, SHA256 and generation
+        run: bash tests/native-smoke.sh "$RUNNER_TEMP/llama-build/bin"
