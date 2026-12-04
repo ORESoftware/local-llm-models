@@ -128,7 +128,7 @@ Usage: scripts/llm.sh COMMAND [MODEL] [ARGS]
   wait qwen|kimi|kimi-pro  Wait up to 300s for health and exact model ID
   logs qwen|kimi           Follow managed server log
   choose [qwen|kimi|kimi-local|kimi-pro-local|kimi-cloud]
-  code [same choices]      Launch OpenCode in current directory
+  code [same choices]      Launch OpenCode V2 mini (or run) in current directory
   cloud-check              Check NVIDIA with a tiny public prompt
 HELP
 }
@@ -140,7 +140,7 @@ case "$cmd" in
   logs) model_info "$target"; exec tail -n 100 -f "$STATE/$target.log" ;;
   cloud-check) cloud_check ;;
   choose) need curl; need jq; choose "$target" ;;
-  code) need curl; need jq; need opencode; selected=$(choose "$target"); printf 'Selected %s\n' "$selected" >&2; [[ $selected != nvidia/* ]] || printf 'Cloud selected: prompts and repository context may leave this Mac.\n' >&2; export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"; export no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}"; if [[ $# -gt 1 ]]; then shift 2; else shift; fi; for arg in "$@"; do case "$arg" in -m|--model|--model=*|-m*) fail 'model override not permitted; select model with code argument';; esac; done; exec opencode --model "$selected" "$@" ;;
+  code) need curl; need jq; need opencode; selected=$(choose "$target"); printf 'Selected %s\n' "$selected" >&2; [[ $selected != nvidia/* ]] || printf 'Cloud selected: prompts and repository context may leave this Mac.\n' >&2; export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"; export no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}"; if [[ $# -gt 1 ]]; then shift 2; else shift; fi; mode=mini; case "${1:-}" in run|mini) mode=$1; shift;; esac; for arg in "$@"; do case "$arg" in -m|--model|--model=*|-m*|--server|--server=*) fail 'model/server override not permitted; select model with code argument';; esac; done; exec opencode "$mode" --standalone --model "$selected" "$@" ;;
   help|-h|--help) usage ;;
   *) usage >&2; exit 2 ;;
 esac

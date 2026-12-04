@@ -34,6 +34,8 @@ esac
 MOCK
 cat > "$TMP/bin/opencode" <<'MOCK'
 #!/usr/bin/env bash
+case "${1:-}" in mini|run) ;; *) echo "Unrecognized flag on root command" >&2; exit 1;; esac
+[[ "$2" == --standalone && "$3" == --model ]] || exit 1
 printf '%s\n' "$@" > "$MOCK_DIR/opencode-args"
 MOCK
 chmod +x "$TMP/bin/"*
@@ -74,10 +76,16 @@ pass 'health alone cannot select wrong local model'
 rm "$TMP/8081" "$TMP/cloud-called"
 printf 'qwen4-q6' > "$TMP/8080"
 llm code qwen run 'hello world'
-assert_eq "$(cat "$TMP/opencode-args")" "$(printf '%s\n' --model llamacpp/qwen4-q6 run 'hello world')"
+assert_eq "$(cat "$TMP/opencode-args")" "$(printf '%s\n' run --standalone --model llamacpp/qwen4-q6 'hello world')"
 [[ ! -e "$TMP/cloud-called" ]]
 reject llm code qwen --model nvidia/other
-pass 'OpenCode argv preserved and explicit model override blocked'
+pass 'OpenCode V2 run uses subcommand before model flag and rejects model override'
+llm code qwen
+assert_eq "$(cat "$TMP/opencode-args")" "$(printf '%s\n' mini --standalone --model llamacpp/qwen4-q6)"
+llm code qwen mini --prompt 'hello world'
+assert_eq "$(cat "$TMP/opencode-args")" "$(printf '%s\n' mini --standalone --model llamacpp/qwen4-q6 --prompt 'hello world')"
+reject llm code qwen --server https://example.invalid
+pass 'default and explicit interactive mini launch with private server'
 printf '%s\n' "$$" > "$LLM_STATE_DIR/qwen.pid"
 printf 'wrong fingerprint\n' > "$LLM_STATE_DIR/qwen.identity"
 reject llm stop qwen

@@ -50,7 +50,7 @@ The config uses OpenCode **V2**. Setup writes or merges `~/.config/opencode/open
 ./scripts/setup.sh --config-only --replace-managed
 ```
 
-For JSONC or V1, merge `config/opencode.json` manually after migrating to V2. The wrapper explicitly selects its requested model, regardless of your existing default. Project-specific configuration can still override provider settings; inspect it before using the wrapper with confidential data.
+For JSONC or V1, merge `config/opencode.json` manually after migrating to V2. The wrapper explicitly selects its requested model, regardless of your existing default. OpenCode V2 does not accept --model on the bare root command. The launcher defaults to `opencode mini --standalone --model <provider/model>` (minimal interactive UI), and uses `opencode run --standalone --model <provider/model>` for explicit `run` requests. Standalone mode ensures the private server inherits the current environment. For the full-screen interface use `opencode --standalone` and select the model manually with `/models`; do not pass --model to the root command. Project-specific configuration can still override provider settings; inspect it before using the wrapper with confidential data.
 
 ## Run from any project
 
@@ -68,7 +68,7 @@ llm code kimi
 ```bash
 llm choose kimi                         # show selected model; may probe NVIDIA
 LLM_OFFLINE=1 llm code kimi             # local-only Kimi routing; fail if absent
-llm code qwen run 'Explain this repo'   # pass additional OpenCode arguments
+llm code qwen run 'Explain this repo'   # non-interactive OpenCode run
 ```
 
 `LLM_OFFLINE=1` disables cloud selection/probes **in this launcher**, not all OpenCode networking, MCP tools, plugins or manual model switching. For fully offline inference, use already-downloaded model files and disconnect networking as appropriate. Do not manually switch to cloud for confidential code. A cloud selection can send prompts, file contents and tool context to the provider. Review its terms first.
