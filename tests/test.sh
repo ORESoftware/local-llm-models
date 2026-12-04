@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TMP=$(mktemp -d)
+cleanup() {
+  for model in qwen kimi; do
+    if [[ -f "$TMP/state/$model.pid" ]]; then
+      "$ROOT/scripts/llm.sh" stop "$model" >/dev/null 2>&1 || true
+    fi
+  done
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
+export LLM_STATE_DIR="$TMP/state" OPENCODE_CONFIG_DIR="$TMP/config"
+export MOCK_DIR="$TMP" NVIDIA_API_KEY=nvapi-test-only
+mkdir -p "$TMP/bin" "$LLM_STATE_DIR"
+export PATH="$TMP/bin:$PATH"
+cat > "$TMP/bin/curl" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+url=${!#}
+case "$url" in
+  https://integrate.api.nvidia.com/v1/chat/completions)
+    cat >/dev/null
+    touch "$MOCK_DIR/cloud-called"
+    [[ ! -f "$MOCK_DIR/cloud-fail" ]] || exit 22
+    echo '{"choices":[{"message":{"content":"OK"}}]}' ;;
+  http://127.0.0.1:*)
+    port=${url#http://127.0.0.1:}; port=${port%%/*}
+    [[ -f "$MOCK_DIR/$port" ]] || exit 7
+    case "$url" in */health) echo '{"status":"ok"}';; */v1/models) jq -n --arg id "$(cat "$MOCK_DIR/$port")" '{data:[{id:$id}]}';; *) exit 1;; esac ;;
+  *) exit 2 ;;
+esac
+MOCK
+cat > "$TMP/bin/opencode" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$MOCK_DIR/opencode-args"
+MOCK
+chmod +x "$TMP/bin/"*
+llm() { "$ROOT/scripts/llm.sh" "$@"; }
+assert_eq() { [[ $1 == "$2" ]] || { printf 'Expected %s, got %s\n' "$2" "$1" >&2; exit 1; }; }
+reject() { if "$@" >"$TMP/reject.out" 2>&1; then echo "Unexpected success: $*" >&2; exit 1; fi; }
+count=0
+pass() { count=$((count+1)); printf 'ok %s - %s\n' "$count" "$*"; }
+for s in "$ROOT"/scripts/*.sh "$ROOT"/tests/*.sh; do bash -n "$s"; done
+pass 'all shell scripts parse'
+printf 'kimi-linear' > "$TMP/8081"
+assert_eq "$(llm choose kimi)" kimi-local/kimi-linear
+[[ ! -e "$TMP/cloud-called" ]]
+pass 'local Linear wins without cloud contact'
+printf 'kimi-k3-pro' > "$TMP/8082"
+assert_eq "$(llm choose kimi)" kimi-pro-local/kimi-k3-pro
+[[ ! -e "$TMP/cloud-called" ]]
+pass 'self-hosted Pro wins over Linear'
+rm "$TMP/8082" "$TMP/8081"
+assert_eq "$(llm choose kimi)" nvidia/moonshotai/kimi-k3.1-pro
+[[ -e "$TMP/cloud-called" ]]
+pass 'unavailable local endpoints trigger NVIDIA probe'
+rm "$TMP/cloud-called"
+reject env LLM_OFFLINE=1 "$ROOT/scripts/llm.sh" choose kimi
+[[ ! -e "$TMP/cloud-called" ]]
+pass 'offline mode blocks cloud probe'
+reject env -u NVIDIA_API_KEY "$ROOT/scripts/llm.sh" choose kimi
+[[ ! -e "$TMP/cloud-called" ]]
+pass 'missing API key fails before network call'
+touch "$TMP/cloud-fail"
+reject llm choose kimi
+pass 'NVIDIA API failure is surfaced'
+rm "$TMP/cloud-fail" "$TMP/cloud-called"
+printf 'wrong-model' > "$TMP/8081"
+reject llm choose kimi-local
+assert_eq "$(llm choose kimi)" nvidia/moonshotai/kimi-k3.1-pro
+pass 'health alone cannot select wrong local model'
+rm "$TMP/8081" "$TMP/cloud-called"
+printf 'qwen4-q6' > "$TMP/8080"
+llm code qwen run 'hello world'
+assert_eq "$(cat "$TMP/opencode-args")" "$(printf '%s\n' --model llamacpp/qwen4-q6 run 'hello world')"
+[[ ! -e "$TMP/cloud-called" ]]
+reject llm code qwen --model nvidia/other
+pass 'OpenCode argv preserved and explicit model override blocked'
+printf '%s\n' "$$" > "$LLM_STATE_DIR/qwen.pid"
+printf 'wrong fingerprint\n' > "$LLM_STATE_DIR/qwen.identity"
+reject llm stop qwen
+kill -0 "$$"
+pass 'stale PID cannot kill unrelated process'
+rm "$LLM_STATE_DIR/qwen.pid" "$LLM_STATE_DIR/qwen.identity"
+reject llm stop qwen
+pass 'externally started server is not stopped'
+"$ROOT/scripts/setup.sh" --config-only
+jq -e '.model == "llamacpp/qwen4-q6" and (.providers | length == 4)' "$OPENCODE_CONFIG_DIR/opencode.json" >/dev/null
+pass 'fresh configuration installed'
+jq '.model="other/model" | .providers.other={"name":"Existing"} | .custom="preserved"' "$OPENCODE_CONFIG_DIR/opencode.json" > "$TMP/new"
+mv "$TMP/new" "$OPENCODE_CONFIG_DIR/opencode.json"
+"$ROOT/scripts/setup.sh" --config-only
+jq -e '.model == "other/model" and .providers.other.name == "Existing" and .custom == "preserved" and (.providers | length == 5)' "$OPENCODE_CONFIG_DIR/opencode.json" >/dev/null
+compgen -G "$OPENCODE_CONFIG_DIR/opencode.json.backup.*" >/dev/null
+pass 'existing settings preserved and backup created'
+jq '.providers.llamacpp.name="different"' "$OPENCODE_CONFIG_DIR/opencode.json" > "$TMP/new"
+mv "$TMP/new" "$OPENCODE_CONFIG_DIR/opencode.json"
+cp "$OPENCODE_CONFIG_DIR/opencode.json" "$TMP/before"
+reject "$ROOT/scripts/setup.sh" --config-only
+cmp "$TMP/before" "$OPENCODE_CONFIG_DIR/opencode.json"
+pass 'conflicting provider rejected without modification'
+"$ROOT/scripts/setup.sh" --config-only --replace-managed
+jq -e '.providers.llamacpp.name == "Qwen 4 Q6 - 51 GB - Local" and .providers.other.name == "Existing" and .model == "other/model"' "$OPENCODE_CONFIG_DIR/opencode.json" >/dev/null
+pass 'explicit managed replacement preserves unrelated settings'
+rm -f "$TMP/8080"
+cat > "$TMP/bin/lsof" <<'MOCK'
+#!/usr/bin/env bash
+exit 1
+MOCK
+cat > "$TMP/bin/llama-server" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+trap 'exit 0' TERM
+printf '%s\n' "$@" > "$MOCK_DIR/llama-args"
+while :; do sleep 0.2; done
+MOCK
+chmod +x "$TMP/bin/lsof" "$TMP/bin/llama-server"
+llm start qwen
+[[ -s "$LLM_STATE_DIR/qwen.pid" ]]
+assert_eq "$(grep -A1 '^--ctx-size$' "$TMP/llama-args" | tail -1)" 131072
+assert_eq "$(grep -A1 '^-hf$' "$TMP/llama-args" | tail -1)" ggml-org/Qwen4-35B-A3B-GGUF:Q6_K
+assert_eq "$(grep -A1 '^--host$' "$TMP/llama-args" | tail -1)" 127.0.0.1
+pass 'managed server launched with 128K, exact quant and loopback binding'
+reject llm start kimi
+pass 'second heavyweight local model blocked'
+llm stop qwen
+[[ ! -e "$LLM_STATE_DIR/qwen.pid" ]]
+pass 'managed server terminates and state clears'
+llm start kimi
+rm -f "$TMP/cloud-called"
+reject llm choose kimi
+[[ ! -e "$TMP/cloud-called" ]]
+llm stop kimi
+pass 'managed Kimi loading blocks cloud fallback'
+printf '1..%s\n' "$count"

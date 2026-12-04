@@ -1,3 +1,162 @@
-# Local LLM models
+# Local LLM models for OpenCode
 
-Local-first OpenCode inference with llama.cpp, Qwen 4 and Kimi. Setup and lifecycle tools will be tracked in this repository. Never commit API credentials.
+A local-first coding environment for an Apple Silicon MacBook Pro (M5 Pro, 48 GB unified memory), with llama.cpp, Qwen 4 and Kimi. OpenCode stays in your project directory; heavyweight inference runs in separate loopback-only servers. All models are configured for a **128K (131,072-token) total context** with up to 16,384 output tokens. The 128K fit and tool-calling behavior require testing on the target machine; these are not guaranteed by the configuration alone.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    OC[OpenCode] --> Q[Qwen 4 Q6_K / localhost:8080]
+    OC --> R[Kimi session launcher]
+    R -->|first: ready| P[Self-hosted Kimi Pro / localhost:8082]
+    R -->|second: ready| L[Kimi Linear / localhost:8081]
+    R -->|neither ready| N[NVIDIA NIM / remote API]
+    Q --> M[Mac Metal + SSD]
+    L --> M
+    P --> S[Dedicated GPU server via SSH]
+```
+
+| Model | Approx. weight disk size | Endpoint | Inference fees |
+|---|---:|---|---|
+| Qwen4-35B-A3B Q6_K | 51 GB | `127.0.0.1:8080` | None |
+| Kimi Linear 48B A3B Q4_K_M | 30 GB | `127.0.0.1:8081` | None |
+| Kimi K3.1 Pro IQ1_S | 593 GB | `127.0.0.1:8082` (SSH tunnel) | None to provider; server costs apply |
+| Kimi K3.1 Pro NVIDIA | No local weights | NVIDIA NIM | Account quota/pricing; not guaranteed free or available |
+
+**Run only one heavyweight model on the Mac at a time.** The Qwen publisher describes lazy SSD loading of embedding weights, reducing resident model weight memory. KV cache, Metal buffers, macOS and your build tools consume additional memory. Even Qwen alone at 128K may exceed usable memory. Full Kimi Pro does not fit on this laptop.
+
+## Quick start (macOS)
+
+Install [Homebrew](https://brew.sh/) if needed, then:
+
+```bash
+git clone https://github.com/ORESoftware/local-llm-models.git
+cd local-llm-models
+./scripts/setup.sh
+./scripts/llm.sh start qwen
+./scripts/llm.sh logs qwen   # Ctrl-C exits the log viewer, not the server
+# In another terminal, from this checkout:
+./scripts/llm.sh wait qwen
+./scripts/llm.sh code qwen
+```
+
+If using the supplied ZIP before repository publication, unzip and run the same commands from the extracted `local-llm-models` directory instead of cloning.
+
+Setup installs missing `llama.cpp`, `opencode`, and `jq` via Homebrew. It does not download model weights; first server start does. `curl`, `lsof`, `ps` and Bash are included with macOS. Reserve approximately 100 GB free SSD space for both local models plus cache/headroom. A recent llama.cpp build with Qwen4 support is essential; run `llama-server --version`. If the installed build is too old, try `brew upgrade llama.cpp` or `brew reinstall --HEAD llama.cpp`. Check upstream help for the model's lazy-loading flags. No need for Ollama or a cloud subscription to use local models.
+
+The config uses OpenCode **V2**. Setup writes or merges `~/.config/opencode/opencode.json` (honoring `OPENCODE_CONFIG_DIR` and `XDG_CONFIG_HOME`); existing strict V2 JSON is backed up. Existing unrelated providers and default model are preserved. Conflicting provider IDs, legacy `provider` config, and JSONC files are refused rather than silently overwritten. If your existing V2 config contains earlier versions of these four provider entries, opt in to replacing only those entries:
+
+```bash
+./scripts/setup.sh --config-only --replace-managed
+```
+
+For JSONC or V1, merge `config/opencode.json` manually after migrating to V2. The wrapper explicitly selects its requested model, regardless of your existing default. Project-specific configuration can still override provider settings; inspect it before using the wrapper with confidential data.
+
+## Run from any project
+
+Use an absolute path to the launcher, or create a shell alias (replace the example path with your checkout):
+
+```bash
+alias llm="$HOME/src/local-llm-models/scripts/llm.sh"
+cd ~/path/to/your/project
+llm code qwen
+llm code kimi
+```
+
+`llm code kimi` selects once at session start: healthy self-hosted Kimi Pro first, then healthy Mac-hosted Kimi Linear, then NVIDIA if the local endpoints are unavailable. It requires `/health` and the expected exact ID in `/v1/models`; it does not merely check whether a port is open. A managed Linear process still loading or unhealthy blocks automatic cloud fallback, so you can inspect it rather than inadvertently sending data off-machine. It never retries failed local prompts remotely mid-session. If NVIDIA is selected, it first performs a tiny public completion probe; this may use quota or cost money. The launcher fails if the API key is missing or the probe fails. For explicit choice, use `llm code kimi-local`, `llm code kimi-pro-local`, or `llm code kimi-cloud`.
+
+```bash
+llm choose kimi                         # show selected model; may probe NVIDIA
+LLM_OFFLINE=1 llm code kimi             # local-only Kimi routing; fail if absent
+llm code qwen run 'Explain this repo'   # pass additional OpenCode arguments
+```
+
+`LLM_OFFLINE=1` disables cloud selection/probes **in this launcher**, not all OpenCode networking, MCP tools, plugins or manual model switching. For fully offline inference, use already-downloaded model files and disconnect networking as appropriate. Do not manually switch to cloud for confidential code. A cloud selection can send prompts, file contents and tool context to the provider. Review its terms first.
+
+## Local server control
+
+```bash
+llm status
+llm start qwen
+llm wait qwen
+llm logs qwen
+llm stop qwen
+llm start kimi
+llm wait kimi
+llm code kimi
+llm stop kimi
+```
+
+Server defaults: one parallel session, text-only, Metal auto-selection, 128K context. Qwen additionally uses memory-mapped weights, lazy loading, flash attention, Q8 KV caches and a 1 GiB prompt cache limit. Both local servers bind only to `127.0.0.1`. Server lifecycle is serialized with a directory lock. The script never kills externally launched processes; it verifies PID and process identity before sending TERM, and never escalates automatically to KILL. If an unrelated server occupies a model port, stop it yourself. A stale PID record or lock requires inspection before manually removing it; don't remove a live server's record/lock. State and logs default to `~/.local/state/local-llm-models/` (or `LLM_STATE_DIR`). `wait` allows roughly five minutes; for long downloads follow logs and rerun it when needed.
+
+Model selection/download defaults:
+
+- Qwen: `ggml-org/Qwen4-35B-A3B-GGUF:Q6_K` (the 51 GB variant; no `-old` suffix). If the repository changes or the tag becomes unavailable, obtain the exact Q6_K GGUF from the publisher and set `QWEN_GGUF=/absolute/path/to/model.gguf` when starting. Do not silently substitute a different quantization.
+- Kimi Linear: `bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF:Q4_K_M`; set `KIMI_GGUF=/absolute/path/to/model.gguf` to use a downloaded file without remote model lookup.
+
+Environment overrides are file paths, not executable shell fragments. For reproducibility, retain the GGUF checksums/revisions when downloading weights; the default HF references track publisher updates and are not immutable pins.
+
+## NVIDIA fallback
+
+Obtain a key from [NVIDIA's Kimi model page](https://build.nvidia.com/moonshotai/kimi-k3_1-pro) if the API is available for your account. As of December 4, 2026, the catalog page says API access is not yet available; a catalog listing is not evidence of a working endpoint. The configuration is prepared for access if/when available. It does not automatically switch to a different paid provider. Do not assume free or unlimited access.
+
+```bash
+read -r -s -p 'NVIDIA API key: ' NVIDIA_API_KEY; echo
+export NVIDIA_API_KEY
+llm cloud-check
+llm code kimi-cloud
+```
+
+The token is read without echo and never stored in the repo or printed by these scripts. Use a secret manager for persistent storage; avoid shell tracing (`set -x`). The cloud probe sends only a tiny fixed public prompt, and does not display response bodies. The model is `moonshotai/kimi-k3.1-pro` with base URL `https://integrate.api.nvidia.com/v1`. Provider-specific context, tool calls, quotas and billing are not verified by a simple completion probe.
+
+## Full Kimi Pro on a dedicated machine (optional)
+
+This is an explicit separate deployment; do not download 593 GB or try to run it on the 48 GB Mac. Plan for enough aggregate GPU/CPU memory and storage for weights, caches and runtime buffers. The community quantizer reports testing on an 8×H100 system; this does not guarantee performance on other hardware. Install a supported llama.cpp build and Hugging Face CLI on the GPU server. For example:
+
+```bash
+hf download KarLexAI/Kimi-K3.1-Pro-GGUF \
+  --include 'KLX-IQ1_S/*' --local-dir ~/models/kimi-k3
+./scripts/kimi-pro-server.sh --confirm-dedicated-server \
+  ~/models/kimi-k3/KLX-IQ1_S/Kimi-K3.1-Pro-KLX-IQ1_S-00001-of-00014.gguf
+```
+
+On the Mac, in a separate terminal, forward the server's loopback endpoint (replace `gpu-host`):
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8082:127.0.0.1:8082 gpu-host
+llm wait kimi-pro   # run in a different terminal
+llm code kimi-pro-local
+```
+
+The tunnel is self-hosted inference but sends your source to your GPU machine, not to NVIDIA. Keep it under your control. Do not bind unauthenticated llama.cpp endpoints to a public interface. The helper refuses small-memory macOS machines and requires a local shard path; GPU memory on Linux must be verified by the operator.
+
+## Diagnostics
+
+```bash
+llm status
+curl -fsS http://127.0.0.1:8080/health
+curl -fsS http://127.0.0.1:8080/v1/models
+curl -fsS http://127.0.0.1:8080/props
+memory_pressure
+sysctl vm.swapusage
+df -h ~
+```
+
+Check `/props` and server logs to verify the actual context allocation; a configured limit is not proof it fits. If allocation fails, stop the server and adjust both `--ctx-size` in `scripts/llm.sh` and the corresponding `limit.context` in `config/opencode.json`, then reapply with `--replace-managed`. A 64K or 32K context is a reasonable fallback. If using a smaller cache quantization, verify model quality and backend support. The scripts do not automatically change your chosen quantization or context. Test real OpenCode tool calls on a disposable repository before allowing autonomous edits.
+
+## Tests
+
+```bash
+./tests/test.sh
+```
+
+Tests use local shell mocks (no downloads, NVIDIA credentials, or real inference). They cover exact model identity, preference order, cloud failure, offline policy, argument preservation, PID safety, and non-destructive config installation. Real Metal inference, 128K allocation, OpenCode integration and NVIDIA entitlement still require validation on your own hardware/account.
+
+## References
+
+- [Qwen 4 GGUF](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF) and [launch guide](https://huggingface.co/blog/qwen4)
+- [llama.cpp](https://github.com/ggml-org/llama.cpp)
+- [Kimi Linear GGUF](https://huggingface.co/bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF)
+- [Kimi K3.1 Pro quantizations](https://huggingface.co/KarLexAI/Kimi-K3.1-Pro-GGUF)
+- [OpenCode providers](https://opencode.ai/docs/providers) and [configuration](https://opencode.ai/docs/config)
+- [NVIDIA API reference](https://docs.api.nvidia.com/nim/reference/moonshotai-kimi-k3_1-pro)

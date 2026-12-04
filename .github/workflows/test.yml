@@ -1,0 +1,18 @@
+name: Shell tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check jq
+        run: jq --version
+      - name: Run mock integration tests
+        run: bash tests/test.sh

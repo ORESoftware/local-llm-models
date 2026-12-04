@@ -1,0 +1,7 @@
+.env
+.env.*
+*.gguf
+*.log
+*.pid
+*.backup.*
+models/
