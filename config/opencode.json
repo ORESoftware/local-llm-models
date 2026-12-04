@@ -6,7 +6,7 @@
       "name": "Qwen 4 Q6 - 51 GB - Local",
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
-        "baseURL": "http://127.0.0.1:8080/v1",
+        "baseURL": "http://127.0.0.1:18080/v1",
         "headerTimeout": 1800000,
         "chunkTimeout": 1800000
       },
@@ -36,7 +36,7 @@
       "name": "Kimi Linear 48B - Local",
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
-        "baseURL": "http://127.0.0.1:8081/v1",
+        "baseURL": "http://127.0.0.1:18081/v1",
         "headerTimeout": 1800000,
         "chunkTimeout": 1800000
       },
@@ -63,7 +63,7 @@
       "name": "Kimi K3.1 Pro - Self-hosted",
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
-        "baseURL": "http://127.0.0.1:8082/v1",
+        "baseURL": "http://127.0.0.1:18082/v1",
         "headerTimeout": 1800000,
         "chunkTimeout": 1800000
       },

@@ -6,10 +6,10 @@ A local-first coding environment for an Apple Silicon MacBook Pro (M5 Pro, 48 GB
 
 ```mermaid
 flowchart TD
-    OC[OpenCode] --> Q[Qwen 4 Q6_K / localhost:8080]
+    OC[OpenCode] --> Q[Qwen 4 Q6_K / localhost:18080]
     OC --> R[Kimi session launcher]
-    R -->|first: ready| P[Self-hosted Kimi Pro / localhost:8082]
-    R -->|second: ready| L[Kimi Linear / localhost:8081]
+    R -->|first: ready| P[Self-hosted Kimi Pro / localhost:18082]
+    R -->|second: ready| L[Kimi Linear / localhost:18081]
     R -->|neither ready| N[NVIDIA NIM / remote API]
     Q --> M[Mac Metal + SSD]
     L --> M
@@ -18,9 +18,9 @@ flowchart TD
 
 | Model | Approx. weight disk size | Endpoint | Inference fees |
 |---|---:|---|---|
-| Qwen4-35B-A3B Q6_K | 51 GB | `127.0.0.1:8080` | None |
-| Kimi Linear 48B A3B Q4_K_M | 30 GB | `127.0.0.1:8081` | None |
-| Kimi K3.1 Pro IQ1_S | 593 GB | `127.0.0.1:8082` (SSH tunnel) | None to provider; server costs apply |
+| Qwen4-35B-A3B Q6_K | 51 GB | `127.0.0.1:18080` | None |
+| Kimi Linear 48B A3B Q4_K_M | 30 GB | `127.0.0.1:18081` | None |
+| Kimi K3.1 Pro IQ1_S | 593 GB | `127.0.0.1:18082` (SSH tunnel) | None to provider; server costs apply |
 | Kimi K3.1 Pro NVIDIA | No local weights | NVIDIA NIM | Account quota/pricing; not guaranteed free or available |
 
 **Run only one heavyweight model on the Mac at a time.** The Qwen publisher describes lazy SSD loading of embedding weights, reducing resident model weight memory. KV cache, Metal buffers, macOS and your build tools consume additional memory. Even Qwen alone at 128K may exceed usable memory. Full Kimi Pro does not fit on this laptop.
@@ -102,6 +102,13 @@ llm code qwen run 'Explain this repo'   # non-interactive OpenCode run
 
 ## Local server control
 
+Ports 18080 (Qwen), 18081 (Kimi Linear), and 18082 (Kimi Pro) are dedicated to this environment. Older versions used 8080–8082, which can conflict with unrelated services. After pulling this update, run `./scripts/setup.sh --config-only --replace-managed` to migrate the four managed OpenCode providers. Stop any old managed inference servers before starting the new ones; external processes are never terminated by these scripts. If you use an SSH tunnel for Kimi Pro, update both tunnel endpoints to 18082 (or explicitly map the new local port to your old server port).
+
+```bash
+lsof -nP -iTCP:18080 -iTCP:18081 -iTCP:18082 -sTCP:LISTEN
+```
+
+
 ```bash
 llm status
 llm start qwen
@@ -150,7 +157,7 @@ hf download KarLexAI/Kimi-K3.1-Pro-GGUF \
 On the Mac, in a separate terminal, forward the server's loopback endpoint (replace `gpu-host`):
 
 ```bash
-ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8082:127.0.0.1:8082 gpu-host
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18082:127.0.0.1:18082 gpu-host
 llm wait kimi-pro   # run in a different terminal
 llm code kimi-pro-local
 ```
@@ -161,9 +168,9 @@ The tunnel is self-hosted inference but sends your source to your GPU machine, n
 
 ```bash
 llm status
-curl -fsS http://127.0.0.1:8080/health
-curl -fsS http://127.0.0.1:8080/v1/models
-curl -fsS http://127.0.0.1:8080/props
+curl -fsS http://127.0.0.1:18080/health
+curl -fsS http://127.0.0.1:18080/v1/models
+curl -fsS http://127.0.0.1:18080/props
 memory_pressure
 sysctl vm.swapusage
 df -h ~

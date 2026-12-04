@@ -49,15 +49,15 @@ count=0
 pass() { count=$((count+1)); printf 'ok %s - %s\n' "$count" "$*"; }
 for s in "$ROOT"/scripts/*.sh "$ROOT"/tests/*.sh; do bash -n "$s"; done
 pass 'all shell scripts parse'
-printf 'kimi-linear' > "$TMP/8081"
+printf 'kimi-linear' > "$TMP/18081"
 assert_eq "$(llm choose kimi)" kimi-local/kimi-linear
 [[ ! -e "$TMP/cloud-called" ]]
 pass 'local Linear wins without cloud contact'
-printf 'kimi-k3-pro' > "$TMP/8082"
+printf 'kimi-k3-pro' > "$TMP/18082"
 assert_eq "$(llm choose kimi)" kimi-pro-local/kimi-k3-pro
 [[ ! -e "$TMP/cloud-called" ]]
 pass 'self-hosted Pro wins over Linear'
-rm "$TMP/8082" "$TMP/8081"
+rm "$TMP/18082" "$TMP/18081"
 assert_eq "$(llm choose kimi)" nvidia/moonshotai/kimi-k3.1-pro
 [[ -e "$TMP/cloud-called" ]]
 pass 'unavailable local endpoints trigger NVIDIA probe'
@@ -72,12 +72,12 @@ touch "$TMP/cloud-fail"
 reject llm choose kimi
 pass 'NVIDIA API failure is surfaced'
 rm "$TMP/cloud-fail" "$TMP/cloud-called"
-printf 'wrong-model' > "$TMP/8081"
+printf 'wrong-model' > "$TMP/18081"
 reject llm choose kimi-local
 assert_eq "$(llm choose kimi)" nvidia/moonshotai/kimi-k3.1-pro
 pass 'health alone cannot select wrong local model'
-rm "$TMP/8081" "$TMP/cloud-called"
-printf 'qwen4-q6' > "$TMP/8080"
+rm "$TMP/18081" "$TMP/cloud-called"
+printf 'qwen4-q6' > "$TMP/18080"
 llm code qwen run 'hello world'
 assert_eq "$(cat "$TMP/opencode-args")" "$(printf '%s\n' run --standalone --model llamacpp/qwen4-q6 'hello world')"
 [[ ! -e "$TMP/cloud-called" ]]
@@ -99,7 +99,8 @@ reject llm stop qwen
 pass 'externally started server is not stopped'
 "$ROOT/scripts/setup.sh" --config-only
 jq -e '.model == "llamacpp/qwen4-q6" and (.providers | length == 4)' "$OPENCODE_CONFIG_DIR/opencode.json" >/dev/null
-pass 'fresh configuration installed'
+jq -e '.providers.llamacpp.settings.baseURL == "http://127.0.0.1:18080/v1" and .providers["kimi-local"].settings.baseURL == "http://127.0.0.1:18081/v1" and .providers["kimi-pro-local"].settings.baseURL == "http://127.0.0.1:18082/v1"' "$OPENCODE_CONFIG_DIR/opencode.json" >/dev/null
+pass 'fresh configuration installed with all three new ports'
 jq '.model="other/model" | .providers.other={"name":"Existing"} | .custom="preserved"' "$OPENCODE_CONFIG_DIR/opencode.json" > "$TMP/new"
 mv "$TMP/new" "$OPENCODE_CONFIG_DIR/opencode.json"
 "$ROOT/scripts/setup.sh" --config-only
@@ -115,9 +116,17 @@ pass 'conflicting provider rejected without modification'
 "$ROOT/scripts/setup.sh" --config-only --replace-managed
 jq -e '.providers.llamacpp.name == "Qwen 4 Q6 - 51 GB - Local" and .providers.other.name == "Existing" and .model == "other/model"' "$OPENCODE_CONFIG_DIR/opencode.json" >/dev/null
 pass 'explicit managed replacement preserves unrelated settings'
-rm -f "$TMP/8080"
+rm -f "$TMP/18080"
 cat > "$TMP/bin/lsof" <<'MOCK'
 #!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in
+    -iTCP:*) port=${arg#-iTCP:}
+      if [[ -f "$MOCK_DIR/listener-$port" ]]; then
+        printf '1234\n'; exit 0
+      fi ;;
+  esac
+done
 exit 1
 MOCK
 cat > "$TMP/bin/llama-server" <<'MOCK'
@@ -137,13 +146,36 @@ assert_eq "$(llm server-bin)" "$LLAMA_CPP_DIR/build/bin/llama-server"
 assert_eq "$(LLAMA_SERVER_BIN="$TMP/bin/llama-server" llm server-bin)" "$TMP/bin/llama-server"
 reject env LLAMA_SERVER_BIN=relative/llama-server "$ROOT/scripts/llm.sh" server-bin
 pass 'source path and explicit absolute binary override'
+touch "$TMP/listener-18080"
+reject llm start qwen
+grep -F 'qwen port 18080 is occupied' "$TMP/reject.out" >/dev/null
+reject llm logs qwen
+grep -F 'no log for qwen yet' "$TMP/reject.out" >/dev/null
+[[ ! -e "$LLM_STATE_DIR/qwen.pid" ]]
+rm "$TMP/listener-18080"
+pass 'new port conflict diagnosed without launching or killing anything'
+touch "$TMP/listener-8080" "$TMP/listener-8081"
 llm start qwen
 [[ -s "$LLM_STATE_DIR/qwen.pid" ]]
 grep -F "$LLAMA_CPP_DIR/build/bin/llama-server" "$LLM_STATE_DIR/qwen.identity" >/dev/null
 assert_eq "$(grep -A1 '^--ctx-size$' "$TMP/llama-args" | tail -1)" 131072
 assert_eq "$(grep -A1 '^-hf$' "$TMP/llama-args" | tail -1)" ggml-org/Qwen4-35B-A3B-GGUF:Q6_K
 assert_eq "$(grep -A1 '^--host$' "$TMP/llama-args" | tail -1)" 127.0.0.1
-pass 'managed server launched with 128K, exact quant and loopback binding'
+assert_eq "$(grep -A1 '^--port
+reject llm start kimi
+pass 'second heavyweight local model blocked'
+llm stop qwen
+[[ ! -e "$LLM_STATE_DIR/qwen.pid" ]]
+pass 'managed server terminates and state clears'
+llm start kimi
+rm -f "$TMP/cloud-called"
+reject llm choose kimi
+[[ ! -e "$TMP/cloud-called" ]]
+llm stop kimi
+pass 'managed Kimi loading blocks cloud fallback'
+printf '1..%s\n' "$count"
+ "$TMP/llama-args" | tail -1)" 18080
+pass 'managed server launched on new port despite occupied legacy ports'
 reject llm start kimi
 pass 'second heavyweight local model blocked'
 llm stop qwen

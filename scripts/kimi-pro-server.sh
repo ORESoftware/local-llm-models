@@ -7,4 +7,4 @@ if [[ $(uname -s) == Darwin ]]; then
   bytes=$(sysctl -n hw.memsize)
   (( bytes >= 640000000000 )) || { echo 'Insufficient unified memory for this model; refusing launch.' >&2; exit 1; }
 fi
-exec llama-server -m "$2" --alias kimi-k3-pro --ctx-size 131072 --n-gpu-layers 999 --parallel 1 --jinja --no-mmproj --host 127.0.0.1 --port 8082
+exec llama-server -m "$2" --alias kimi-k3-pro --ctx-size 131072 --n-gpu-layers 999 --parallel 1 --jinja --no-mmproj --host 127.0.0.1 --port 18082

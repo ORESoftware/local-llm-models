@@ -11,9 +11,9 @@ fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "missing $1; run scripts/setup.sh"; }
 model_info() {
   case "$1" in
-    qwen) port=8080; alias=qwen4-q6; repo=ggml-org/Qwen4-35B-A3B-GGUF:Q6_K; provider=llamacpp ;;
-    kimi) port=8081; alias=kimi-linear; repo=bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF:Q4_K_M; provider=kimi-local ;;
-    kimi-pro) port=8082; alias=kimi-k3-pro; repo=; provider=kimi-pro-local ;;
+    qwen) port=18080; alias=qwen4-q6; repo=ggml-org/Qwen4-35B-A3B-GGUF:Q6_K; provider=llamacpp ;;
+    kimi) port=18081; alias=kimi-linear; repo=bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF:Q4_K_M; provider=kimi-local ;;
+    kimi-pro) port=18082; alias=kimi-k3-pro; repo=; provider=kimi-pro-local ;;
     *) fail "unknown model: $1" ;;
   esac
 }
@@ -52,8 +52,13 @@ start() {
   if ready "$name"; then printf '%s already running externally; not adopted\n' "$name"; return; fi
   [[ ! -e "$STATE/$name.pid" && ! -e "$STATE/$name.identity" ]] || fail "stale or unverified PID state for $name; inspect and remove records manually"
   for other in qwen kimi; do
-    if owned "$other" || (model_info "$other"; listener "$port"); then
-      fail "$other has a managed process or listening port; stop it first (external processes are never killed)"
+    if owned "$other"; then
+      fail "$other has a managed process (PID $pid); stop it first"
+    fi
+    if (model_info "$other"; listener "$port"); then
+      model_info "$other"
+      lsof -nP -iTCP:"$port" -sTCP:LISTEN >&2 || true
+      fail "$other port $port is occupied; inspect the listener (external processes are never killed)"
     fi
   done
   model_info "$name"
@@ -141,7 +146,7 @@ case "$cmd" in
   start|stop) [[ $# == 2 ]] || fail "$cmd requires a model"; "$cmd" "$target" ;;
   status) need curl; need jq; for name in qwen kimi kimi-pro; do model_info "$name"; state=down; if ready "$name"; then state=ready; elif owned "$name"; then state=starting-or-unhealthy; fi; printf '%-10s port=%s %s\n' "$name" "$port" "$state"; done ;;
   wait) need curl; need jq; model_info "$target"; deadline=$((SECONDS+300)); while (( SECONDS < deadline )); do if ready "$target"; then printf '%s ready\n' "$target"; exit 0; fi; if [[ -e "$STATE/$target.pid" ]] && ! owned "$target"; then fail 'server exited; inspect log'; fi; sleep 1; done; fail 'readiness timeout; inspect logs and retry' ;;
-  logs) model_info "$target"; exec tail -n 100 -f "$STATE/$target.log" ;;
+  logs) model_info "$target"; [[ -f "$STATE/$target.log" ]] || fail "no log for $target yet; run start $target successfully first"; exec tail -n 100 -f "$STATE/$target.log" ;;
   server-bin) llama_server_bin ;;
   cloud-check) cloud_check ;;
   choose) need curl; need jq; choose "$target" ;;
