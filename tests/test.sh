@@ -14,7 +14,7 @@ trap cleanup EXIT
 export LLM_STATE_DIR="$TMP/state" OPENCODE_CONFIG_DIR="$TMP/config"
 export MOCK_DIR="$TMP" NVIDIA_API_KEY=nvapi-test-only
 export LLAMA_CPP_DIR="$TMP/source checkout"
-unset LLAMA_SERVER_BIN QWEN_GGUF KIMI_GGUF
+unset LLAMA_SERVER_BIN QWEN_GGUF KIMI_GGUF LLM_DOWNLOAD_BACKEND
 export LLM_MODELS_DIR="$TMP/models"
 mkdir -p "$LLAMA_CPP_DIR/build/bin"
 mkdir -p "$TMP/bin" "$LLM_STATE_DIR"
@@ -178,15 +178,43 @@ printf 'GGUFmock' > "$5/$3"
 MOCK
 chmod +x "$TMP/bin/hf"
 touch "$TMP/hf-fail"
-reject llm download qwen
+reject env LLM_DOWNLOAD_BACKEND=hf "$ROOT/scripts/llm.sh" download qwen
 [[ ! -e "$(llm model-path qwen)" ]]
 rm "$TMP/hf-fail" "$TMP/hf-downloads"
-llm download all
+LLM_DOWNLOAD_BACKEND=hf llm download all
 assert_eq "$(cat "$TMP/hf-downloads")" "$(printf '%s\n' 'lmstudio-community/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q6_K.gguf' 'bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF/moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf')"
 [[ ! -e "$LLM_STATE_DIR/qwen.pid" && ! -e "$LLM_STATE_DIR/kimi.pid" ]]
 llm download all
 assert_eq "$(wc -l < "$TMP/hf-downloads" | tr -d ' ')" 2
 pass 'exact downloads are independent, retryable and idempotent'
+# Native backend uses the exact repository/file and links to its returned cache.
+cat > "$LLAMA_CPP_DIR/build/bin/llama" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+[[ $# == 6 && $1 == download && $2 == -hf && $4 == -hff && $6 == --no-mmproj ]]
+printf '%s/%s\n' "$3" "$5" >> "$MOCK_DIR/native-downloads"
+[[ ! -e "$MOCK_DIR/native-fail" ]] || exit 1
+mkdir -p "$MOCK_DIR/cache"
+printf GGUFmock > "$MOCK_DIR/cache/$5"
+printf '%s\n' "$MOCK_DIR/cache/$5"
+MOCK
+chmod +x "$LLAMA_CPP_DIR/build/bin/llama"
+mkdir -p "$TMP/native-models"
+touch "$TMP/native-fail"
+reject env LLM_MODELS_DIR="$TMP/native-models" "$ROOT/scripts/llm.sh" download qwen
+[[ ! -e "$TMP/native-models/qwen4/Qwen4-35B-A3B-Q6_K.gguf" ]]
+rm "$TMP/native-fail" "$TMP/native-downloads"
+LLM_MODELS_DIR="$TMP/native-models" llm download all
+LLM_MODELS_DIR="$TMP/native-models" llm download qwen-uncensored
+assert_eq "$(cat "$TMP/native-downloads")" "$(printf '%s\n' 'lmstudio-community/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q6_K.gguf' 'bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF/moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf' 'OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF/Qwen4-35B-A3B-Uncensored-Q6_K.gguf')"
+for variant in qwen kimi qwen-uncensored; do
+  path=$(LLM_MODELS_DIR="$TMP/native-models" llm model-path "$variant")
+  [[ -L $path && $(head -c 4 "$path") == GGUF ]]
+done
+LLM_MODELS_DIR="$TMP/native-models" llm download all
+assert_eq "$(wc -l < "$TMP/native-downloads" | tr -d ' ')" 3
+[[ ! -e "$LLM_STATE_DIR/qwen.pid" && ! -e "$LLM_STATE_DIR/kimi.pid" ]]
+pass 'native download uses exact file, reuses cache via links and keeps variants separate'
 # Simulate a previously exited process without signalling any process.
 printf '99999999\n' > "$LLM_STATE_DIR/qwen.pid"
 printf 'previous process\n' > "$LLM_STATE_DIR/qwen.identity"

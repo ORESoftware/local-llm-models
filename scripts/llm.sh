@@ -22,8 +22,9 @@ model_file_info() {
   [[ $root == /* ]] || fail 'LLM_MODELS_DIR must be absolute'
   case "$1" in
     qwen) download_repo=lmstudio-community/Qwen4-35B-A3B-GGUF; download_dir=$root/qwen4; filename=Qwen4-35B-A3B-Q6_K.gguf; model_file=${QWEN_GGUF:-$download_dir/$filename} ;;
+    qwen-uncensored) download_repo=OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF; download_dir=$root/qwen4; filename=Qwen4-35B-A3B-Uncensored-Q6_K.gguf; model_file=$download_dir/$filename ;;
     kimi) download_repo=bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF; download_dir=$root/kimi-linear; filename=moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf; model_file=${KIMI_GGUF:-$download_dir/$filename} ;;
-    *) fail 'download supports qwen, kimi or all (full Kimi Pro is for a dedicated server)' ;;
+    *) fail 'download supports qwen, qwen-uncensored, kimi or all (full Kimi Pro is for a dedicated server)' ;;
   esac
 }
 valid_gguf() {
@@ -38,10 +39,28 @@ download_model() (
   fi
   if valid_gguf "$model_file"; then printf 'Already downloaded: %s\n' "$model_file"; exit 0; fi
   if [[ -e $model_file ]]; then fail "existing file is not GGUF: $model_file; inspect it before retrying"; fi
-  need hf
   mkdir -p "$download_dir"
   printf 'Downloading %s/%s to %s\n' "$download_repo" "$filename" "$download_dir" >&2
-  hf download "$download_repo" "$filename" --local-dir "$download_dir"
+  case "${LLM_DOWNLOAD_BACKEND:-llama}" in
+    llama)
+      # The native app returns the resolved HF cache path on stdout.
+      local server native cached
+      server=$(llama_server_bin) || exit 1
+      native="$(dirname "$server")/llama"
+      [[ -x $native ]] || fail "native llama app not found: $native; rebuild source or set LLM_DOWNLOAD_BACKEND=hf"
+      cached=$("$native" download -hf "$download_repo" -hff "$filename" --no-mmproj) || fail 'native download failed; retry or explicitly choose LLM_DOWNLOAD_BACKEND=hf'
+      [[ $cached != *$'\n'* && $cached == /* && ${cached##*/} == "$filename" ]] && valid_gguf "$cached" || fail 'native downloader did not return the expected GGUF cache path'
+      # Keep the native cache as the sole copy of the weights.
+      if [[ $cached != "$model_file" ]]; then
+        ln -s "$cached" "$model_file" || fail "cannot create model link: $model_file"
+      fi
+      ;;
+    hf)
+      need hf
+      hf download "$download_repo" "$filename" --local-dir "$download_dir"
+      ;;
+    *) fail 'LLM_DOWNLOAD_BACKEND must be llama or hf' ;;
+  esac
   valid_gguf "$model_file" || fail "download did not produce a GGUF: $model_file"
   printf 'Downloaded: %s\n' "$model_file"
 )
@@ -173,8 +192,9 @@ choose() {
 }
 usage() { cat <<'HELP'
 Usage: scripts/llm.sh COMMAND [MODEL] [ARGS]
-  download qwen|kimi|all   Download exact GGUF files without running inference
-  model-path qwen|kimi     Print expected local GGUF path
+  download qwen|kimi|all   Native llama download; no inference (hf backend optional)
+  download qwen-uncensored Download alternate Qwen variant explicitly
+  model-path MODEL         Print expected local GGUF path
   start qwen|kimi          Launch using an already-downloaded local GGUF
   stop qwen|kimi           Stop only a verified, managed server
   status                   List readiness/ownership of all three endpoints
@@ -188,7 +208,7 @@ HELP
 }
 cmd=${1:-help}; target=${2:-qwen}
 case "$cmd" in
-  download) [[ $# == 2 ]] || fail "download requires qwen, kimi or all"; if [[ $target == all ]]; then download_model qwen; download_model kimi; else download_model "$target"; fi ;;
+  download) [[ $# == 2 ]] || fail "download requires qwen, qwen-uncensored, kimi or all"; if [[ $target == all ]]; then download_model qwen; download_model kimi; else download_model "$target"; fi ;;
   model-path) model_file_info "$target"; printf '%s\n' "$model_file" ;;
   start|stop) [[ $# == 2 ]] || fail "$cmd requires a model"; "$cmd" "$target" ;;
   status) need curl; need jq; for name in qwen kimi kimi-pro; do model_info "$name"; state=down; if ready "$name"; then state=ready; elif owned "$name"; then state=starting-or-unhealthy; fi; printf '%-10s port=%s %s\n' "$name" "$port" "$state"; done ;;

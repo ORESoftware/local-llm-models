@@ -33,9 +33,6 @@ Install [Homebrew](https://brew.sh/) if needed, then:
 git clone https://github.com/ORESoftware/local-llm-models.git
 cd local-llm-models
 ./scripts/setup.sh
-brew install uv
-uv tool install huggingface_hub
-export PATH="$HOME/.local/bin:$PATH"
 ./scripts/llm.sh download all
 ./scripts/llm.sh start qwen
 ./scripts/llm.sh logs qwen   # Ctrl-C exits the log viewer, not the server
@@ -130,16 +127,30 @@ Server defaults: one parallel session, text-only, Metal auto-selection, 128K con
 ## Download models without inference
 
 ```bash
-brew install uv
-uv tool install huggingface_hub
-export PATH="$HOME/.local/bin:$PATH"
 ./scripts/llm.sh download qwen
 ./scripts/llm.sh download kimi
 # Or download both:
 ./scripts/llm.sh download all
 ```
 
-The current ggml-org listing returned by llama.cpp omitted Q6_K. Use the explicitly named 51.3 GB LM Studio community quantization instead (same base model and Q6_K quantization, different publisher). Kimi uses the 30.1 GB Bartowski Q4_K_M. The downloader uses exact filenames, not inferred quantization tags. It never launches inference.
+The current ggml-org listing returned by llama.cpp omitted Q6_K. Use the explicitly named 51.3 GB LM Studio community quantization instead (same base model and Q6_K quantization, different publisher). Kimi uses the 30.1 GB Bartowski Q4_K_M. The default downloader uses the source-built `llama download` subcommand (present in upstream commit 16daf82ee) with an exact filename via `-hff`. It never launches inference. It links the resolved native HF cache file into the requested model directory without duplicating the weights. Keep the cache intact; deleting the backing cache file breaks the link. Download speed depends on the CDN and network, not just the client.
+
+```bash
+# Same native downloader as llama-server -hf, without loading weights:
+~/src/llama.cpp-qwen4/build/bin/llama download \
+  -hf OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF \
+  -hff Qwen4-35B-A3B-Uncensored-Q6_K.gguf --no-mmproj
+
+# Explicit alternate variant; do not replace the standard model:
+./scripts/llm.sh download qwen-uncensored
+QWEN_GGUF="$(./scripts/llm.sh model-path qwen-uncensored)" ./scripts/llm.sh start qwen
+```
+
+The alternate model is saved at `~/models/qwen4/Qwen4-35B-A3B-Uncensored-Q6_K.gguf`. The original Qwen default remains unchanged. If the native downloader is unavailable, explicitly select the HF CLI backend (install it first with `brew install uv; uv tool install huggingface_hub`):
+
+```bash
+LLM_DOWNLOAD_BACKEND=hf ./scripts/llm.sh download all
+```
 
 ```bash
 hf download lmstudio-community/Qwen4-35B-A3B-GGUF Qwen4-35B-A3B-Q6_K.gguf --local-dir ~/models/qwen4
