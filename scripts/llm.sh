@@ -22,7 +22,7 @@ model_file_info() {
   [[ $root == /* ]] || fail 'LLM_MODELS_DIR must be absolute'
   case "$1" in
     qwen) download_repo=lmstudio-community/Qwen4-35B-A3B-GGUF; download_dir=$root/qwen4; filename=Qwen4-35B-A3B-Q6_K.gguf; model_file=${QWEN_GGUF:-$download_dir/$filename} ;;
-    kimi) download_repo=bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF; download_dir=$root/kimi; filename=moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf; model_file=${KIMI_GGUF:-$download_dir/$filename} ;;
+    kimi) download_repo=bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF; download_dir=$root/kimi-linear; filename=moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf; model_file=${KIMI_GGUF:-$download_dir/$filename} ;;
     *) fail 'download supports qwen, kimi or all (full Kimi Pro is for a dedicated server)' ;;
   esac
 }

@@ -143,8 +143,16 @@ The current ggml-org listing returned by llama.cpp omitted Q6_K. Use the explici
 
 ```bash
 hf download lmstudio-community/Qwen4-35B-A3B-GGUF Qwen4-35B-A3B-Q6_K.gguf --local-dir ~/models/qwen4
-hf download bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf --local-dir ~/models/kimi
+hf download bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf --local-dir ~/models/kimi-linear
 ```
+
+The built-in paths (no exports required) are:
+
+- Qwen: `~/models/qwen4/Qwen4-35B-A3B-Q6_K.gguf`
+- Kimi Linear: `~/models/kimi-linear/moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf`
+- Full Kimi K3.1 Pro: `~/models/kimi3.1/` on a dedicated server only.
+
+These match files downloaded manually (including with aria2); finish the download and rename any `.part` file before starting. If you already downloaded Kimi Linear to the previous `~/models/kimi/` directory, move the completed file to the new directory or set `KIMI_GGUF` explicitly. No model is moved or deleted automatically.
 
 Use `llm model-path qwen` or `llm model-path kimi` to locate weights. Startup always uses `-m` with a local file and checks its GGUF signature; no automatic remote lookup or substitution. The signature is not a full integrity check. Hugging Face manages download integrity and resume metadata; preserve publisher checksums and revisions for reproducibility. Set `LLM_MODELS_DIR` to another absolute model root or `QWEN_GGUF` / `KIMI_GGUF` to an explicitly downloaded absolute path. A custom path is never overwritten by the downloader.
 
@@ -167,9 +175,9 @@ This is an explicit separate deployment; do not download 593 GB or try to run it
 
 ```bash
 hf download KarLexAI/Kimi-K3.1-Pro-GGUF \
-  --include 'KLX-IQ1_S/*' --local-dir ~/models/kimi-k3
+  --include 'KLX-IQ1_S/*' --local-dir ~/models/kimi3.1
 ./scripts/kimi-pro-server.sh --confirm-dedicated-server \
-  ~/models/kimi-k3/KLX-IQ1_S/Kimi-K3.1-Pro-KLX-IQ1_S-00001-of-00014.gguf
+  ~/models/kimi3.1/KLX-IQ1_S/Kimi-K3.1-Pro-KLX-IQ1_S-00001-of-00014.gguf
 ```
 
 On the Mac, in a separate terminal, forward the server's loopback endpoint (replace `gpu-host`):

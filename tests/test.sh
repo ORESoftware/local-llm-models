@@ -50,6 +50,14 @@ count=0
 pass() { count=$((count+1)); printf 'ok %s - %s\n' "$count" "$*"; }
 for s in "$ROOT"/scripts/*.sh "$ROOT"/tests/*.sh; do bash -n "$s"; done
 pass 'all shell scripts parse'
+# Test the built-in HOME paths independently of the test model root.
+assert_eq "$(env -u LLM_MODELS_DIR "$ROOT/scripts/llm.sh" model-path qwen)" "$HOME/models/qwen4/Qwen4-35B-A3B-Q6_K.gguf"
+assert_eq "$(env -u LLM_MODELS_DIR "$ROOT/scripts/llm.sh" model-path kimi)" "$HOME/models/kimi-linear/moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf"
+assert_eq "$(llm model-path qwen)" "$LLM_MODELS_DIR/qwen4/Qwen4-35B-A3B-Q6_K.gguf"
+assert_eq "$(llm model-path kimi)" "$LLM_MODELS_DIR/kimi-linear/moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf"
+assert_eq "$(QWEN_GGUF="$TMP/custom-qwen.gguf" llm model-path qwen)" "$TMP/custom-qwen.gguf"
+assert_eq "$(KIMI_GGUF="$TMP/custom-kimi.gguf" llm model-path kimi)" "$TMP/custom-kimi.gguf"
+pass 'default model directories, model root and explicit overrides'
 printf 'kimi-linear' > "$TMP/18081"
 assert_eq "$(llm choose kimi)" kimi-local/kimi-linear
 [[ ! -e "$TMP/cloud-called" ]]
