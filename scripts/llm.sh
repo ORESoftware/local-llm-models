@@ -78,7 +78,19 @@ smoke_model() (
   else
     payload=$(jq -nc --arg model "$alias" '{model:$model,messages:[{role:"user",content:"Say OK."}],temperature:0,max_tokens:128,stream:false}')
   fi
-  result=$(curl -q --noproxy '*' -fsS --connect-timeout 5 --max-time 300 -H 'Content-Type: application/json' --data "$payload" "http://127.0.0.1:$port/v1/chat/completions") || fail 'local completion request failed'
+  local status body
+  result=$(curl -q --noproxy '*' -sS --connect-timeout 5 --max-time 300 -w '\n%{http_code}' -H 'Content-Type: application/json' --data "$payload" "http://127.0.0.1:$port/v1/chat/completions") || fail "local connection failed; inspect $STATE/$name.log"
+  status=${result##*$'\n'}
+  body=${result%$'\n'*}
+  if [[ $status != 200 ]]; then
+    printf 'Local %s completion returned HTTP %s\n' "$name" "$status" >&2
+    # Print JSON escaped, not arbitrary terminal control characters from the response.
+    if ! printf '%s' "$body" | jq -c -e -s 'select(length == 1) | .[0] | {error: (.error // .)}' >&2; then
+      printf 'Response was not valid JSON; see the local server log.\n' >&2
+    fi
+    fail "local completion failed; inspect $STATE/$name.log"
+  fi
+  result=$body
   if [[ $mode == tools ]]; then
     printf '%s' "$result" | jq -e -s 'length == 1 and (.[0].error == null) and any(.[0].choices[]?.message.tool_calls[]?; .function.name == "echo_value" and (try (.function.arguments | fromjson | .value == 42) catch false))' >/dev/null || fail 'model did not return the expected structured tool call'
   else

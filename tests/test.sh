@@ -32,7 +32,7 @@ case "$url" in
   http://127.0.0.1:*)
     port=${url#http://127.0.0.1:}; port=${port%%/*}
     [[ -f "$MOCK_DIR/$port" ]] || exit 7
-    case "$url" in */health) if [[ -f "$MOCK_DIR/unhealthy-$port" ]]; then echo '{"status":"loading"}'; else echo '{"status":"ok"}'; fi;; */v1/models) jq -n --arg id "$(cat "$MOCK_DIR/$port")" '{data:[{id:$id}]}';; */props) jq -n --argjson ctx "$(cat "$MOCK_DIR/context-$port")" '{default_generation_settings:{n_ctx:$ctx}}';; */v1/chat/completions) if [[ -f "$MOCK_DIR/tool-response" ]]; then echo '{"choices":[{"message":{"tool_calls":[{"function":{"name":"echo_value","arguments":"{\"value\":42}"}}]}}]}'; elif [[ -f "$MOCK_DIR/bad-response" ]]; then echo '{"choices":[{}]}'; else echo '{"choices":[{"message":{"content":"OK"}}]}'; fi;; *) exit 1;; esac ;;
+    case "$url" in */health) if [[ -f "$MOCK_DIR/unhealthy-$port" ]]; then echo '{"status":"loading"}'; else echo '{"status":"ok"}'; fi;; */v1/models) jq -n --arg id "$(cat "$MOCK_DIR/$port")" '{data:[{id:$id}]}';; */props) jq -n --argjson ctx "$(cat "$MOCK_DIR/context-$port")" '{default_generation_settings:{n_ctx:$ctx}}';; */v1/chat/completions) if [[ -f "$MOCK_DIR/http-error" ]]; then printf '%s\n500\n' '{"error":{"message":"simulated backend failure","type":"server_error"}}'; exit 0; fi; if [[ -f "$MOCK_DIR/tool-response" ]]; then echo '{"choices":[{"message":{"tool_calls":[{"function":{"name":"echo_value","arguments":"{\"value\":42}"}}]}}]}'; elif [[ -f "$MOCK_DIR/bad-response" ]]; then echo '{"choices":[{}]}'; else echo '{"choices":[{"message":{"content":"OK"}}]}'; fi; printf '\n200\n';; *) exit 1;; esac ;;
   *) exit 2 ;;
 esac
 MOCK
@@ -132,6 +132,13 @@ reject llm smoke qwen
 LLM_CONTEXT_SIZE=32768 llm smoke qwen
 reject env LLM_CONTEXT_SIZE=999 "$ROOT/scripts/llm.sh" smoke qwen
 pass 'smoke validates actual context, generated text and structured tool arguments'
+touch "$TMP/http-error"
+reject env LLM_CONTEXT_SIZE=32768 "$ROOT/scripts/llm.sh" smoke qwen
+grep -F 'HTTP 500' "$TMP/reject.out" >/dev/null
+grep -F 'simulated backend failure' "$TMP/reject.out" >/dev/null
+grep -F 'qwen.log' "$TMP/reject.out" >/dev/null
+rm "$TMP/http-error"
+pass 'smoke preserves the actual local HTTP error and log location'
 printf '%s\n' "$$" > "$LLM_STATE_DIR/qwen.pid"
 printf 'wrong fingerprint\n' > "$LLM_STATE_DIR/qwen.identity"
 reject llm stop qwen

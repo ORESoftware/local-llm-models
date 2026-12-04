@@ -284,6 +284,9 @@ Repeat with 65536 and 131072 only if the lower profile works. Smoke checks actua
 
 ## Diagnostics
 
+If a model reports healthy with the expected context but `smoke` fails, inspect the HTTP error printed by the launcher and the current log (`llm logs qwen` or `llm logs kimi`). A healthy endpoint does not prove token generation works. Test each model independently before concluding that simultaneous inference fits in memory. HTTP 500 alone does not distinguish memory allocation, chat template, or backend execution failures.
+
+
 ```bash
 llm status
 curl -fsS http://127.0.0.1:18080/health
