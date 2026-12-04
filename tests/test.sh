@@ -28,11 +28,11 @@ case "$url" in
     cat >/dev/null
     touch "$MOCK_DIR/cloud-called"
     [[ ! -f "$MOCK_DIR/cloud-fail" ]] || exit 22
-    echo '{"choices":[{"message":{"content":"OK"}}]}' ;;
+    if [[ -f "$MOCK_DIR/cloud-malformed" ]]; then echo '{"choices":[{}]}'; else echo '{"choices":[{"message":{"content":"OK"}}]}'; fi ;;
   http://127.0.0.1:*)
     port=${url#http://127.0.0.1:}; port=${port%%/*}
     [[ -f "$MOCK_DIR/$port" ]] || exit 7
-    case "$url" in */health) echo '{"status":"ok"}';; */v1/models) jq -n --arg id "$(cat "$MOCK_DIR/$port")" '{data:[{id:$id}]}';; *) exit 1;; esac ;;
+    case "$url" in */health) if [[ -f "$MOCK_DIR/unhealthy-$port" ]]; then echo '{"status":"loading"}'; else echo '{"status":"ok"}'; fi;; */v1/models) jq -n --arg id "$(cat "$MOCK_DIR/$port")" '{data:[{id:$id}]}';; *) exit 1;; esac ;;
   *) exit 2 ;;
 esac
 MOCK
@@ -80,12 +80,32 @@ pass 'missing API key fails before network call'
 touch "$TMP/cloud-fail"
 reject llm choose kimi
 pass 'NVIDIA API failure is surfaced'
+rm "$TMP/cloud-fail"
+touch "$TMP/cloud-malformed"
+reject llm choose kimi
+rm "$TMP/cloud-malformed"
+touch "$TMP/cloud-fail"
+pass 'malformed NVIDIA response cannot select cloud'
 rm "$TMP/cloud-fail" "$TMP/cloud-called"
 printf 'wrong-model' > "$TMP/18081"
 reject llm choose kimi-local
 assert_eq "$(llm choose kimi)" nvidia/moonshotai/kimi-k3.1-pro
 pass 'health alone cannot select wrong local model'
-rm "$TMP/18081" "$TMP/cloud-called"
+rm "$TMP/cloud-called"
+printf kimi-linear > "$TMP/18081"
+touch "$TMP/unhealthy-18081"
+reject llm choose kimi-local
+rm "$TMP/unhealthy-18081" "$TMP/18081"
+printf '%s\n' "$$" > "$LLM_STATE_DIR/kimi.pid"
+printf 'wrong fingerprint\n' > "$LLM_STATE_DIR/kimi.identity"
+reject llm choose kimi
+[[ ! -e "$TMP/cloud-called" ]]
+rm "$LLM_STATE_DIR/kimi.pid" "$LLM_STATE_DIR/kimi.identity"
+mkdir "$LLM_STATE_DIR/lock"
+reject llm choose kimi
+[[ ! -e "$TMP/cloud-called" ]]
+rmdir "$LLM_STATE_DIR/lock"
+pass 'unhealthy response, ambiguous PID and in-progress lifecycle fail closed'
 printf 'qwen4-q6' > "$TMP/18080"
 llm code qwen run 'hello world'
 assert_eq "$(cat "$TMP/opencode-args")" "$(printf '%s\n' run --standalone --model llamacpp/qwen4-q6 'hello world')"
@@ -125,6 +145,16 @@ pass 'conflicting provider rejected without modification'
 "$ROOT/scripts/setup.sh" --config-only --replace-managed
 jq -e '.providers.llamacpp.name == "Qwen 4 Q6 - 51 GB - Local" and .providers.other.name == "Existing" and .model == "other/model"' "$OPENCODE_CONFIG_DIR/opencode.json" >/dev/null
 pass 'explicit managed replacement preserves unrelated settings'
+cp "$OPENCODE_CONFIG_DIR/opencode.json" "$TMP/before"
+mkdir "$OPENCODE_CONFIG_DIR/.local-llm-config.lock"
+reject "$ROOT/scripts/setup.sh" --config-only --replace-managed
+rmdir "$OPENCODE_CONFIG_DIR/.local-llm-config.lock"
+cmp "$TMP/before" "$OPENCODE_CONFIG_DIR/opencode.json"
+printf '{}\n{}\n' > "$OPENCODE_CONFIG_DIR/opencode.json"
+reject "$ROOT/scripts/setup.sh" --config-only --replace-managed
+assert_eq "$(cat "$OPENCODE_CONFIG_DIR/opencode.json")" "$(printf '{}\n{}')"
+cp "$TMP/before" "$OPENCODE_CONFIG_DIR/opencode.json"
+pass 'concurrent config writes and multi-document JSON refused'
 rm -f "$TMP/18080"
 cat > "$TMP/bin/lsof" <<'MOCK'
 #!/usr/bin/env bash
@@ -142,6 +172,7 @@ cat > "$TMP/bin/llama-server" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
 trap 'exit 0' TERM
+[[ -z ${LLAMA_ARG_HF_REPO+x} && -z ${LLAMA_ARG_HOST+x} && -z ${HF_TOKEN+x} && -z ${NVIDIA_API_KEY+x} ]] || exit 77
 printf '%s\n' "$@" > "$MOCK_DIR/llama-args"
 while :; do sleep 0.2; done
 MOCK
@@ -192,6 +223,7 @@ cat > "$LLAMA_CPP_DIR/build/bin/llama" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
 [[ $# == 6 && $1 == download && $2 == -hf && $4 == -hff && $6 == --no-mmproj ]]
+[[ -z ${LLAMA_ARG_HF_REPO+x} && -z ${NVIDIA_API_KEY+x} ]] || exit 77
 printf '%s/%s\n' "$3" "$5" >> "$MOCK_DIR/native-downloads"
 [[ ! -e "$MOCK_DIR/native-fail" ]] || exit 1
 mkdir -p "$MOCK_DIR/cache"
@@ -204,7 +236,7 @@ touch "$TMP/native-fail"
 reject env LLM_MODELS_DIR="$TMP/native-models" "$ROOT/scripts/llm.sh" download qwen
 [[ ! -e "$TMP/native-models/qwen4/Qwen4-35B-A3B-Q6_K.gguf" ]]
 rm "$TMP/native-fail" "$TMP/native-downloads"
-LLM_MODELS_DIR="$TMP/native-models" llm download all
+LLAMA_ARG_HF_REPO=wrong/repo LLM_MODELS_DIR="$TMP/native-models" llm download all
 LLM_MODELS_DIR="$TMP/native-models" llm download qwen-uncensored
 assert_eq "$(cat "$TMP/native-downloads")" "$(printf '%s\n' 'lmstudio-community/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q6_K.gguf' 'bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF/moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf' 'OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF/Qwen4-35B-A3B-Uncensored-Q6_K.gguf')"
 for variant in qwen kimi qwen-uncensored; do
@@ -215,10 +247,23 @@ LLM_MODELS_DIR="$TMP/native-models" llm download all
 assert_eq "$(wc -l < "$TMP/native-downloads" | tr -d ' ')" 3
 [[ ! -e "$LLM_STATE_DIR/qwen.pid" && ! -e "$LLM_STATE_DIR/kimi.pid" ]]
 pass 'native download uses exact file, reuses cache via links and keeps variants separate'
+mkdir -p "$TMP/blocked-models/qwen4"
+blocked="$TMP/blocked-models/qwen4/Qwen4-35B-A3B-Q6_K.gguf"
+mkdir "$blocked.download-lock"
+reject env LLM_MODELS_DIR="$TMP/blocked-models" "$ROOT/scripts/llm.sh" download qwen
+rmdir "$blocked.download-lock"
+ln -s "$TMP/missing-cache" "$blocked"
+reject env LLM_MODELS_DIR="$TMP/blocked-models" "$ROOT/scripts/llm.sh" download qwen
+[[ -L $blocked && ! -e $blocked ]]
+rm "$blocked"
+reject env LLM_OFFLINE=1 LLM_MODELS_DIR="$TMP/blocked-models" "$ROOT/scripts/llm.sh" download qwen
+[[ ! -e "$blocked.download-lock" && ! -e $blocked ]]
+assert_eq "$(wc -l < "$TMP/native-downloads" | tr -d ' ')" 3
+pass 'download lock, broken links and offline mode prevent unintended writes or network'
 # Simulate a previously exited process without signalling any process.
 printf '99999999\n' > "$LLM_STATE_DIR/qwen.pid"
 printf 'previous process\n' > "$LLM_STATE_DIR/qwen.identity"
-llm start qwen
+LLAMA_ARG_HF_REPO=wrong/repo LLAMA_ARG_HOST=0.0.0.0 HF_TOKEN=test-only llm start qwen
 [[ -s "$LLM_STATE_DIR/qwen.pid" ]]
 grep -F "$LLAMA_CPP_DIR/build/bin/llama-server" "$LLM_STATE_DIR/qwen.identity" >/dev/null
 assert_eq "$(grep -A1 '^--ctx-size$' "$TMP/llama-args" | tail -1)" 131072

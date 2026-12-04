@@ -14,15 +14,21 @@ command -v jq >/dev/null || { echo 'jq is required' >&2; exit 1; }
 DIR=${OPENCODE_CONFIG_DIR:-"${XDG_CONFIG_HOME:-$HOME/.config}/opencode"}
 FILE=$DIR/opencode.json
 mkdir -p "$DIR"
+LOCK=$DIR/.local-llm-config.lock
+mkdir "$LOCK" 2>/dev/null || { echo "Another config installation is active or left a stale lock: $LOCK" >&2; exit 1; }
+TMP=
+trap '[[ -z $TMP ]] || rm -f "$TMP"; rmdir "$LOCK"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 # Refuse ambiguous JSONC/v1 config rather than overwrite it.
 for old in "$DIR/opencode.jsonc" "$DIR/config.json"; do
-  if [[ -e $old ]]; then echo "Existing config at $old: merge config/opencode.json manually." >&2; exit 1; fi
+  if [[ -e $old || -L $old ]]; then echo "Existing config at $old: merge config/opencode.json manually." >&2; exit 1; fi
 done
 [[ ! -L $FILE ]] || { echo 'Refusing to replace a config symlink; merge manually.' >&2; exit 1; }
 TMP=$(mktemp "$DIR/.local-llm-config.XXXXXX")
-trap 'rm -f "$TMP"' EXIT
 if [[ -e $FILE ]]; then
-  jq -e 'type == "object" and (has("provider") | not) and ((.providers // {}) | type == "object")' "$FILE" >/dev/null || { echo 'Existing config is not strict V2 JSON; merge manually.' >&2; exit 1; }
+  [[ -f $FILE ]] || { echo 'Existing config is not a regular file; merge manually.' >&2; exit 1; }
+  jq -e -s 'length == 1 and (.[0] | type == "object" and (has("provider") | not) and ((.providers // {}) | type == "object"))' "$FILE" >/dev/null || { echo 'Existing config is not strict V2 JSON; merge manually.' >&2; exit 1; }
   # Preserve unrelated providers/settings and existing default; refuse conflicting managed IDs.
   if [[ $replace_managed == 0 ]]; then
     jq -e -s '.[0] as $old | .[1] as $new | [($new.providers | keys[]) as $k | select($old.providers[$k] != null and $old.providers[$k] != $new.providers[$k])] | length == 0' "$FILE" "$ROOT/config/opencode.json" >/dev/null || { echo 'Conflicting provider ID; merge manually or explicitly use --replace-managed.' >&2; exit 1; }

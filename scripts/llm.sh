@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # macOS Bash 3.2 compatible; requires curl, jq and lsof for lifecycle operations.
+set +x # Never trace credential handling or inherited secrets.
 set -euo pipefail
 umask 077
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -9,6 +10,16 @@ NVIDIA_MODEL=moonshotai/kimi-k3.1-pro
 NVIDIA_URL=https://integrate.api.nvidia.com/v1
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "missing $1; run scripts/setup.sh"; }
+# Explicit arguments are the configuration contract. Ignore ambient llama argument
+# variables, which otherwise can add remote sources, sidecars or server options.
+llama_clean_env() {
+  local key
+  clean_env=(env -u NVIDIA_API_KEY)
+  while IFS= read -r key; do
+    case "$key" in LLAMA_ARG_*) clean_env+=(-u "$key");; esac
+  done < <(compgen -e)
+  if [[ $1 == inference ]]; then clean_env+=(-u HF_TOKEN -u HUGGING_FACE_HUB_TOKEN); fi
+}
 model_info() {
   case "$1" in
     qwen) port=18080; alias=qwen4-q6; provider=llamacpp ;;
@@ -37,9 +48,15 @@ download_model() (
     printf '%s\n' "$model_file"
     exit 0
   fi
-  if valid_gguf "$model_file"; then printf 'Already downloaded: %s\n' "$model_file"; exit 0; fi
-  if [[ -e $model_file ]]; then fail "existing file is not GGUF: $model_file; inspect it before retrying"; fi
   mkdir -p "$download_dir"
+  local download_lock="$model_file.download-lock"
+  mkdir "$download_lock" 2>/dev/null || fail "download already active or stale lock: $download_lock"
+  trap 'rmdir "$download_lock"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if valid_gguf "$model_file"; then printf 'Already downloaded: %s\n' "$model_file"; exit 0; fi
+  if [[ -e $model_file || -L $model_file ]]; then fail "existing file or broken link is not GGUF: $model_file; inspect before retrying"; fi
+  [[ ${LLM_OFFLINE:-0} != 1 ]] || fail 'offline mode: download requires network access'
   printf 'Downloading %s/%s to %s\n' "$download_repo" "$filename" "$download_dir" >&2
   case "${LLM_DOWNLOAD_BACKEND:-llama}" in
     llama)
@@ -48,16 +65,18 @@ download_model() (
       server=$(llama_server_bin) || exit 1
       native="$(dirname "$server")/llama"
       [[ -x $native ]] || fail "native llama app not found: $native; rebuild source or set LLM_DOWNLOAD_BACKEND=hf"
-      cached=$("$native" download -hf "$download_repo" -hff "$filename" --no-mmproj) || fail 'native download failed; retry or explicitly choose LLM_DOWNLOAD_BACKEND=hf'
+      llama_clean_env download
+      cached=$("${clean_env[@]}" "$native" download -hf "$download_repo" -hff "$filename" --no-mmproj) || fail 'native download failed; retry or explicitly choose LLM_DOWNLOAD_BACKEND=hf'
       [[ $cached != *$'\n'* && $cached == /* && ${cached##*/} == "$filename" ]] && valid_gguf "$cached" || fail 'native downloader did not return the expected GGUF cache path'
       # Keep the native cache as the sole copy of the weights.
       if [[ $cached != "$model_file" ]]; then
+        [[ ! -e $model_file && ! -L $model_file ]] || fail "destination appeared during download: $model_file"
         ln -s "$cached" "$model_file" || fail "cannot create model link: $model_file"
       fi
       ;;
     hf)
       need hf
-      hf download "$download_repo" "$filename" --local-dir "$download_dir"
+      env -u NVIDIA_API_KEY hf download "$download_repo" "$filename" --local-dir "$download_dir"
       ;;
     *) fail 'LLM_DOWNLOAD_BACKEND must be llama or hf' ;;
   esac
@@ -82,8 +101,8 @@ clear_dead_state() {
 local_get() { curl -q --noproxy '*' -fsS --connect-timeout 2 --max-time 4 "http://127.0.0.1:$1$2"; }
 ready() (
   model_info "$1"
-  local_get "$port" /health >/dev/null 2>&1 &&
-    local_get "$port" /v1/models 2>/dev/null | jq -e --arg id "$alias" 'any(.data[]?; .id == $id)' >/dev/null
+  local_get "$port" /health 2>/dev/null | jq -e -s 'length == 1 and .[0].status == "ok"' >/dev/null 2>&1 &&
+    local_get "$port" /v1/models 2>/dev/null | jq -e -s --arg id "$alias" 'length == 1 and (.[0].data | type == "array") and any(.[0].data[]?; .id == $id)' >/dev/null 2>&1
 )
 # Match both PID and process start/command to avoid killing a reused PID.
 identity() { LC_ALL=C ps -ww -p "$1" -o lstart= -o command= 2>/dev/null; }
@@ -106,7 +125,7 @@ lock() {
 listener() { lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | grep -q .; }
 start() {
   local name=$1 other model_file server
-  [[ $name != kimi-pro ]] || fail 'full Kimi belongs on a dedicated server; see README'
+  case "$name" in qwen|kimi) ;; *) fail 'start supports qwen or kimi; full Kimi belongs on a dedicated server' ;; esac
   need lsof; need nohup; need jq; need curl
   lock
   model_info "$name"
@@ -117,6 +136,7 @@ start() {
     if owned "$other"; then
       fail "$other has a managed process (PID $pid); stop it first"
     fi
+    clear_dead_state "$other"
     if (model_info "$other"; listener "$port"); then
       model_info "$other"
       lsof -nP -iTCP:"$port" -sTCP:LISTEN >&2 || true
@@ -134,7 +154,8 @@ start() {
   valid_gguf "$model_file" || fail "GGUF missing or invalid: $model_file; run scripts/llm.sh download $name first"
   args+=(-m "$model_file")
   printf 'Starting %s using downloaded local weights. Log: %s\n' "$name" "$STATE/$name.log" >&2
-  nohup "$server" "${args[@]}" </dev/null >>"$STATE/$name.log" 2>&1 &
+  llama_clean_env inference
+  nohup "${clean_env[@]}" "$server" "${args[@]}" </dev/null >>"$STATE/$name.log" 2>&1 &
   local child=$! snapshot
   # Let the shell exec the server before capturing its identity.
   sleep 1
@@ -146,6 +167,7 @@ start() {
 }
 stop() {
   local name=$1 n
+  case "$name" in qwen|kimi) ;; *) fail 'stop supports qwen or kimi only' ;; esac
   model_info "$name"; lock
   if ! owned "$name"; then
     clear_dead_state "$name"
@@ -172,7 +194,7 @@ cloud_check() {
   # Keep the secret out of curl argv; do not follow redirects or print response bodies.
   local result
   result=$(printf 'header = "Authorization: Bearer %s"\n' "$NVIDIA_API_KEY" | curl -q --config - -fsS --connect-timeout 5 --max-time 90 -H 'Content-Type: application/json' --data '{"model":"moonshotai/kimi-k3.1-pro","messages":[{"role":"user","content":"Say OK."}],"max_tokens":16,"stream":false}' "$NVIDIA_URL/chat/completions") || fail 'NVIDIA Kimi API unavailable, unauthorized, or quota exhausted'
-  printf '%s' "$result" | jq -e '(.choices | type == "array") and (.choices | length > 0)' >/dev/null || fail 'NVIDIA returned no completion choice'
+  printf '%s' "$result" | jq -e -s 'length == 1 and (.[0].error == null) and (.[0].choices | type == "array") and any(.[0].choices[]?; (.message | type == "object") and (.message.role == "assistant" or .message.role == null) and ((.message.content | type == "string" and length > 0) or (.message.reasoning_content | type == "string" and length > 0)))' >/dev/null 2>&1 || fail 'NVIDIA returned no usable completion choice'
   printf 'NVIDIA Kimi probe succeeded\n' >&2
 }
 choose() {
@@ -184,7 +206,7 @@ choose() {
     kimi)
       if ready kimi-pro; then printf 'kimi-pro-local/kimi-k3-pro\n';
       elif ready kimi; then printf 'kimi-local/kimi-linear\n';
-      elif owned kimi; then fail 'local Kimi is starting or unhealthy; use wait/status or choose kimi-cloud explicitly';
+      elif [[ -e "$STATE/kimi.pid" || -e "$STATE/kimi.identity" || -d "$STATE/lock" ]]; then fail 'local Kimi may be starting, unhealthy or unverified; use wait/status/stop or choose kimi-cloud explicitly';
       else cloud_check; printf 'nvidia/%s\n' "$NVIDIA_MODEL"; fi ;;
     kimi-cloud) cloud_check; printf 'nvidia/%s\n' "$NVIDIA_MODEL" ;;
     *) fail 'choose qwen, kimi, kimi-local, kimi-pro-local or kimi-cloud' ;;

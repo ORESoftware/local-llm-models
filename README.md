@@ -12,7 +12,7 @@ Use **Qwen 4 locally**, **Kimi Linear locally**, and **Kimi K3.1 Pro through NVI
 | Local Kimi | Kimi Linear 48B A3B Q4_K_M | Mac, port 18081 | ~30 GB | `llm code kimi-local` |
 | Remote Kimi | Kimi K3.1 Pro | NVIDIA API | No local weights | `llm code kimi-cloud` |
 
-Use `llm code kimi` for automatic local-first Kimi selection: ready local Kimi Linear wins over NVIDIA. If no local Kimi is available, the launcher checks NVIDIA and selects Kimi Pro if the API is usable. A managed Kimi Linear process that is still loading or unhealthy blocks automatic cloud fallback. An optional self-hosted Kimi Pro tunnel (port 18082) takes precedence when configured and healthy; it is not required for the normal three-model strategy.
+Use `llm code kimi` for automatic local-first Kimi selection: ready local Kimi Linear wins over NVIDIA. If no local Kimi is available, the launcher checks NVIDIA and selects Kimi Pro if the API is usable. A managed Kimi Linear process that is still loading or unhealthy, any unresolved Kimi PID record, or a lifecycle operation in progress blocks automatic cloud fallback. Inspect with `status` and clear verified exited state with `stop kimi`; use `code kimi-cloud` only to explicitly select the remote endpoint. An optional self-hosted Kimi Pro tunnel (port 18082) takes precedence when configured and healthy; it is not required for the normal three-model strategy.
 
 Qwen is an explicit local choice, not part of the automatic Kimi fallback chain. Routing happens at session startup, never by replaying failed prompts to the cloud.
 
@@ -82,7 +82,7 @@ If using the supplied ZIP before repository publication, unzip and run the same 
 
 Setup installs missing `cmake`, `git`, `openssl@3`, `opencode`, and `jq` via Homebrew and builds upstream llama.cpp from source in `~/src/llama.cpp-qwen4`. It does not download model weights; run the explicit download command before starting a server. `curl`, `lsof`, `ps` and Bash are included with macOS. Reserve approximately 100 GB free SSD space for both local models plus cache/headroom. The launcher uses the source-built binary, not the older Homebrew binary. Check upstream help for the model's lazy-loading flags. No need for Ollama or a cloud subscription to use local models.
 
-The config uses OpenCode **V2**. Setup writes or merges `~/.config/opencode/opencode.json` (honoring `OPENCODE_CONFIG_DIR` and `XDG_CONFIG_HOME`); existing strict V2 JSON is backed up. Existing unrelated providers and default model are preserved. Conflicting provider IDs, legacy `provider` config, and JSONC files are refused rather than silently overwritten. If your existing V2 config contains earlier versions of these four provider entries, opt in to replacing only those entries:
+The config uses OpenCode **V2**. Setup writes or merges `~/.config/opencode/opencode.json` (honoring `OPENCODE_CONFIG_DIR` and `XDG_CONFIG_HOME`); existing strict V2 JSON is backed up. Existing unrelated providers and default model are preserved. The installer rejects multiple JSON documents and serializes its own config writes; after an interrupted installation inspect any stale `.local-llm-config.lock` directory before removing it. Conflicting provider IDs, legacy `provider` config, and JSONC files are refused rather than silently overwritten. If your existing V2 config contains earlier versions of these four provider entries, opt in to replacing only those entries:
 
 ```bash
 ./scripts/setup.sh --config-only --replace-managed
@@ -136,7 +136,7 @@ LLM_OFFLINE=1 llm code kimi             # local-only Kimi routing; fail if absen
 llm code qwen run 'Explain this repo'   # non-interactive OpenCode run
 ```
 
-`LLM_OFFLINE=1` disables cloud selection/probes **in this launcher**, not all OpenCode networking, MCP tools, plugins or manual model switching. For fully offline inference, use already-downloaded model files and disconnect networking as appropriate. Do not manually switch to cloud for confidential code. A cloud selection can send prompts, file contents and tool context to the provider. Review its terms first.
+`LLM_OFFLINE=1` disables cloud selection/probes and missing-weight downloads **in this launcher**, not all OpenCode networking, MCP tools, plugins or manual model switching. For fully offline inference, use already-downloaded model files and disconnect networking as appropriate. Do not manually switch to cloud for confidential code. A cloud selection can send prompts, file contents and tool context to the provider. Review its terms first.
 
 ## Local server control
 
@@ -170,7 +170,7 @@ Server defaults: one parallel session, text-only, Metal auto-selection, 128K con
 ./scripts/llm.sh download all
 ```
 
-The current ggml-org listing returned by llama.cpp omitted Q6_K. Use the explicitly named 51.3 GB LM Studio community quantization instead (same base model and Q6_K quantization, different publisher). Kimi uses the 30.1 GB Bartowski Q4_K_M. The default downloader uses the source-built `llama download` subcommand (present in upstream commit 16daf82ee) with an exact filename via `-hff`. It never launches inference. It links the resolved native HF cache file into the requested model directory without duplicating the weights. Keep the cache intact; deleting the backing cache file breaks the link. Download speed depends on the CDN and network, not just the client.
+The current ggml-org listing returned by llama.cpp omitted Q6_K. Use the explicitly named 51.3 GB LM Studio community quantization instead (same base model and Q6_K quantization, different publisher). Kimi uses the 30.1 GB Bartowski Q4_K_M. The default downloader uses the source-built `llama download` subcommand (present in upstream commit 16daf82ee) with an exact filename via `-hff`. It never launches inference. A per-destination directory lock prevents concurrent launcher downloads. Broken links and existing invalid files are refused rather than overwritten; inspect and repair them manually. `LLM_OFFLINE=1` refuses missing-weight downloads (already-downloaded files can be reused). It links the resolved native HF cache file into the requested model directory without duplicating the weights. Keep the cache intact; deleting the backing cache file breaks the link. Download speed depends on the CDN and network, not just the client.
 
 ```bash
 # Same native downloader as llama-server -hf, without loading weights:
@@ -202,7 +202,7 @@ The built-in paths (no exports required) are:
 
 These match files downloaded manually (including with aria2); finish the download and rename any `.part` file before starting. If you already downloaded Kimi Linear to the previous `~/models/kimi/` directory, move the completed file to the new directory or set `KIMI_GGUF` explicitly. No model is moved or deleted automatically.
 
-Use `llm model-path qwen` or `llm model-path kimi` to locate weights. Startup always uses `-m` with a local file and checks its GGUF signature; no automatic remote lookup or substitution. The signature is not a full integrity check. Hugging Face manages download integrity and resume metadata; preserve publisher checksums and revisions for reproducibility. Set `LLM_MODELS_DIR` to another absolute model root or `QWEN_GGUF` / `KIMI_GGUF` to an explicitly downloaded absolute path. A custom path is never overwritten by the downloader.
+Use `llm model-path qwen` or `llm model-path kimi` to locate weights. Startup always uses `-m` with a local file and checks its GGUF signature; no automatic remote lookup or substitution. The signature is not a full integrity check. Only download trusted weights; retain checksums/revisions. Native download and inference ignore inherited `LLAMA_ARG_*` overrides to preserve explicit model and binding parameters. Local inference strips NVIDIA and Hugging Face API credentials from its child environment; OpenCode itself still needs its configured credentials. Hugging Face manages download integrity and resume metadata; preserve publisher checksums and revisions for reproducibility. Set `LLM_MODELS_DIR` to another absolute model root or `QWEN_GGUF` / `KIMI_GGUF` to an explicitly downloaded absolute path. A custom path is never overwritten by the downloader.
 
 ## NVIDIA Kimi Pro: remote third option and automatic fallback
 
