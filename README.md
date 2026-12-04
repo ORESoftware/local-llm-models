@@ -2,28 +2,65 @@
 
 A local-first coding environment for an Apple Silicon MacBook Pro (M5 Pro, 48 GB unified memory), with llama.cpp, Qwen 4 and Kimi. OpenCode stays in your project directory; heavyweight inference runs in separate loopback-only servers. All models are configured for a **128K (131,072-token) total context** with up to 16,384 output tokens. The 128K fit and tool-calling behavior require testing on the target machine; these are not guaranteed by the configuration alone.
 
-## Architecture
+## Strategy: two local models, three inference options
+
+Use **Qwen 4 locally**, **Kimi Linear locally**, and **Kimi K3.1 Pro through NVIDIA**. The two local models use the same source-built llama.cpp engine with Apple Metal. NVIDIA supplies the larger remote model without downloading its weights to the Mac.
+
+| Role | Model | Where inference runs | Model storage | OpenCode command |
+|---|---|---|---|---|
+| Local default | Qwen4-35B-A3B Q6_K | Mac, port 18080 | ~51 GB | `llm code qwen` |
+| Local Kimi | Kimi Linear 48B A3B Q4_K_M | Mac, port 18081 | ~30 GB | `llm code kimi-local` |
+| Remote Kimi | Kimi K3.1 Pro | NVIDIA API | No local weights | `llm code kimi-cloud` |
+
+Use `llm code kimi` for automatic local-first Kimi selection: ready local Kimi Linear wins over NVIDIA. If no local Kimi is available, the launcher checks NVIDIA and selects Kimi Pro if the API is usable. A managed Kimi Linear process that is still loading or unhealthy blocks automatic cloud fallback. An optional self-hosted Kimi Pro tunnel (port 18082) takes precedence when configured and healthy; it is not required for the normal three-model strategy.
+
+Qwen is an explicit local choice, not part of the automatic Kimi fallback chain. Routing happens at session startup, never by replaying failed prompts to the cloud.
 
 ```mermaid
 flowchart TD
-    OC[OpenCode] --> Q[Qwen 4 Q6_K / localhost:18080]
-    OC --> R[Kimi session launcher]
-    R -->|first: ready| P[Self-hosted Kimi Pro / localhost:18082]
-    R -->|second: ready| L[Kimi Linear / localhost:18081]
-    R -->|neither ready| N[NVIDIA NIM / remote API]
-    Q --> M[Mac Metal + SSD]
+    OC[OpenCode launcher] -->|code qwen| Q[Qwen 4 Q6_K]
+    OC -->|code kimi| R{Kimi route}
+    OC -->|code kimi-local| L[Kimi Linear Q4_K_M]
+    OC -->|code kimi-cloud| N[NVIDIA Kimi K3.1 Pro]
+    R -->|optional tunnel ready| P[Self-hosted Kimi Pro]
+    R -->|local ready| L
+    R -->|local starting or unhealthy| B[Stop and inspect]
+    R -->|no local Kimi available| N
+    Q --> M[Mac Metal / local GGUF]
     L --> M
-    P --> S[Dedicated GPU server via SSH]
+    P --> S[Optional dedicated GPU server]
+    N --> A[Remote HTTPS API / NVIDIA_API_KEY]
 ```
 
-| Model | Approx. weight disk size | Endpoint | Inference fees |
-|---|---:|---|---|
-| Qwen4-35B-A3B Q6_K | 51 GB | `127.0.0.1:18080` | None |
-| Kimi Linear 48B A3B Q4_K_M | 30 GB | `127.0.0.1:18081` | None |
-| Kimi K3.1 Pro IQ1_S | 593 GB | `127.0.0.1:18082` (SSH tunnel) | None to provider; server costs apply |
-| Kimi K3.1 Pro NVIDIA | No local weights | NVIDIA NIM | Account quota/pricing; not guaranteed free or available |
+**Run only one heavyweight local model at a time on the 48 GB Mac.** Both local models can be stored on disk (~81 GB combined); stop one before starting the other. Lazy loading and memory mapping may reduce resident weight memory, but context caches and runtime buffers still need memory. The configured 128K context is a target, not a demonstrated fit. Full Kimi Pro is not a laptop download. NVIDIA quotas, access and charges depend on the account.
 
-**Run only one heavyweight model on the Mac at a time.** The Qwen publisher describes lazy SSD loading of embedding weights, reducing resident model weight memory. KV cache, Metal buffers, macOS and your build tools consume additional memory. Even Qwen alone at 128K may exceed usable memory. Full Kimi Pro does not fit on this laptop.
+### Daily commands
+
+From the repository checkout (or use the `llm` alias described below):
+
+```bash
+# Qwen: local coding
+./scripts/llm.sh download qwen
+./scripts/llm.sh start qwen
+./scripts/llm.sh wait qwen
+./scripts/llm.sh code qwen
+
+# After exiting OpenCode, switch to local Kimi Linear
+./scripts/llm.sh stop qwen
+./scripts/llm.sh download kimi
+./scripts/llm.sh start kimi
+./scripts/llm.sh wait kimi
+./scripts/llm.sh code kimi-local
+
+# After exiting OpenCode, use the NVIDIA Kimi Pro route (no model download)
+./scripts/llm.sh stop kimi
+read -r -s -p 'NVIDIA API key: ' NVIDIA_API_KEY; echo
+export NVIDIA_API_KEY
+./scripts/llm.sh cloud-check
+./scripts/llm.sh code kimi-cloud
+```
+
+For automatic local-first selection, run `./scripts/llm.sh code kimi` instead of forcing a provider. For local-only Kimi routing use `LLM_OFFLINE=1 ./scripts/llm.sh code kimi`. Cloud selection may send source code, prompts and tool context to NVIDIA; do not use it for work that must stay local.
 
 ## Quick start (macOS)
 
@@ -167,9 +204,9 @@ These match files downloaded manually (including with aria2); finish the downloa
 
 Use `llm model-path qwen` or `llm model-path kimi` to locate weights. Startup always uses `-m` with a local file and checks its GGUF signature; no automatic remote lookup or substitution. The signature is not a full integrity check. Hugging Face manages download integrity and resume metadata; preserve publisher checksums and revisions for reproducibility. Set `LLM_MODELS_DIR` to another absolute model root or `QWEN_GGUF` / `KIMI_GGUF` to an explicitly downloaded absolute path. A custom path is never overwritten by the downloader.
 
-## NVIDIA fallback
+## NVIDIA Kimi Pro: remote third option and automatic fallback
 
-Obtain a key from [NVIDIA's Kimi model page](https://build.nvidia.com/moonshotai/kimi-k3_1-pro) if the API is available for your account. As of December 4, 2026, the catalog page says API access is not yet available; a catalog listing is not evidence of a working endpoint. The configuration is prepared for access if/when available. It does not automatically switch to a different paid provider. Do not assume free or unlimited access.
+Obtain a key from [NVIDIA's Kimi model page](https://build.nvidia.com/moonshotai/kimi-k3_1-pro) if the API is available for your account. A catalog listing or possession of an API key alone does not establish working access. Run the live completion probe below to verify your account's entitlement. It does not automatically switch to a different paid provider. Do not assume free or unlimited access.
 
 ```bash
 read -r -s -p 'NVIDIA API key: ' NVIDIA_API_KEY; echo
@@ -180,7 +217,7 @@ llm code kimi-cloud
 
 The token is read without echo and never stored in the repo or printed by these scripts. Use a secret manager for persistent storage; avoid shell tracing (`set -x`). The cloud probe sends only a tiny fixed public prompt, and does not display response bodies. The model is `moonshotai/kimi-k3.1-pro` with base URL `https://integrate.api.nvidia.com/v1`. Provider-specific context, tool calls, quotas and billing are not verified by a simple completion probe.
 
-## Full Kimi Pro on a dedicated machine (optional)
+## Optional fourth endpoint: self-hosted Kimi Pro on a dedicated machine
 
 This is an explicit separate deployment; do not download 593 GB or try to run it on the 48 GB Mac. Plan for enough aggregate GPU/CPU memory and storage for weights, caches and runtime buffers. The community quantizer reports testing on an 8×H100 system; this does not guarantee performance on other hardware. Install a supported llama.cpp build and Hugging Face CLI on the GPU server. For example:
 
