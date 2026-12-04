@@ -240,7 +240,7 @@ The tunnel is self-hosted inference but sends your source to your GPU machine, n
 
 ## Weight integrity and live inference verification
 
-Run these after downloads. Verification reads the full GGUF locally and compares its SHA-256 against the recorded publisher digest; it never downloads weights or contacts NVIDIA.
+Run these after downloads. Verification reads the full GGUF locally and compares its SHA-256 against the recorded publisher digest; it never downloads weights or contacts NVIDIA. The Python 3 standard-library verifier uses native SHA-256 with 8 MiB chunks and displays bytes read, percentage, MB/s and ETA (live bar on a terminal, periodic lines in redirected logs). No pip dependencies. If Python 3 is missing, run `brew install python`. Ctrl-C safely cancels verification; rerunning starts the hash from the beginning. Verification time depends on disk and CPU speed.
 
 ```bash
 ./scripts/llm.sh verify qwen

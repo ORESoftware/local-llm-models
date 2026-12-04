@@ -249,6 +249,27 @@ reject env QWEN_GGUF="$TMP/custom.gguf" "$ROOT/scripts/llm.sh" verify qwen
 printf changed >> "$TMP/custom.gguf"
 reject env QWEN_GGUF="$TMP/custom.gguf" "$ROOT/scripts/llm.sh" verify qwen "$digest"
 pass 'full-file hash verifies bytes and rejects tampering and unidentified overrides'
+# Check a file spanning multiple read chunks, including a short final chunk.
+python3 - "$TMP/progress.gguf" <<'PY'
+import sys
+with open(sys.argv[1], "wb") as f:
+    f.write(b"GGUF")
+    f.write(b"\x9a" * (17 * 1024 * 1024 + 13))
+PY
+expected_progress=$(shasum -a 256 < "$TMP/progress.gguf" | cut -d ' ' -f 1)
+actual_progress=$(python3 "$ROOT/scripts/sha256-progress.py" "$TMP/progress.gguf" 2>"$TMP/progress.log")
+assert_eq "$actual_progress" "$expected_progress"
+grep -F '0.00%' "$TMP/progress.log" >/dev/null
+grep -F '100.00%' "$TMP/progress.log" >/dev/null
+grep -F 'MB/s' "$TMP/progress.log" >/dev/null
+grep -F 'ETA' "$TMP/progress.log" >/dev/null
+QWEN_GGUF="$TMP/progress.gguf" llm verify qwen "$expected_progress" >"$TMP/progress.out" 2>"$TMP/progress.log"
+grep -F 'SHA256 verified:' "$TMP/progress.out" >/dev/null
+grep -F '100.00%' "$TMP/progress.log" >/dev/null
+reject python3 "$ROOT/scripts/sha256-progress.py" "$TMP/does-not-exist"
+touch "$TMP/empty.gguf"
+reject python3 "$ROOT/scripts/sha256-progress.py" "$TMP/empty.gguf"
+pass 'streaming SHA256 progress is separate from digest and covers all chunks'
 # Native backend uses the exact repository/file and links to its returned cache.
 cat > "$LLAMA_CPP_DIR/build/bin/llama" <<'MOCK'
 #!/usr/bin/env bash

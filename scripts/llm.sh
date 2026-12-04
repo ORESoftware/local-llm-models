@@ -56,13 +56,10 @@ verify_model() {
   [[ $expected =~ ^[a-fA-F0-9]{64}$ ]] || fail 'provide the trusted publisher SHA256 as the third argument for this model'
   expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
   printf 'Verifying all bytes of %s (no network)\n' "$model_file" >&2
-  if command -v shasum >/dev/null 2>&1; then
-    actual=$(shasum -a 256 < "$model_file") || fail 'SHA256 read failed'
-  else
-    need sha256sum
-    actual=$(sha256sum < "$model_file") || fail 'SHA256 read failed'
-  fi
-  actual=${actual%% *}
+  command -v python3 >/dev/null 2>&1 || fail 'python3 is required for progress verification; install with brew install python'
+  local rc=0
+  actual=$(python3 "$ROOT/sha256-progress.py" "$model_file") || rc=$?
+  [[ $rc == 0 ]] || return "$rc"
   [[ $actual == "$expected" ]] || fail "SHA256 mismatch: expected $expected; got $actual"
   printf 'SHA256 verified: %s  %s\n' "$actual" "$model_file"
 }

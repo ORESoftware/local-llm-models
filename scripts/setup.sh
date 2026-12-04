@@ -9,6 +9,7 @@ for opt in "$@"; do case "$opt" in --config-only) config_only=1;; --replace-mana
 if [[ $config_only == 0 ]]; then
   command -v brew >/dev/null || { echo 'Install Homebrew from https://brew.sh first.' >&2; exit 1; }
   for pkg in cmake git openssl@3 opencode jq; do brew list --versions "$pkg" >/dev/null 2>&1 || brew install "$pkg"; done
+  command -v python3 >/dev/null 2>&1 || brew install python
   "$ROOT/scripts/build-llama.sh"
   opencode --version
 fi
