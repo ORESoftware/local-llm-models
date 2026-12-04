@@ -2,6 +2,8 @@
 # macOS Bash 3.2 compatible; requires curl, jq and lsof for lifecycle operations.
 set -euo pipefail
 umask 077
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+source "$ROOT/llama-env.sh"
 STATE=${LLM_STATE_DIR:-"${XDG_STATE_HOME:-$HOME/.local/state}/local-llm-models"}
 NVIDIA_MODEL=moonshotai/kimi-k3.1-pro
 NVIDIA_URL=https://integrate.api.nvidia.com/v1
@@ -41,9 +43,9 @@ lock() {
 }
 listener() { lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | grep -q .; }
 start() {
-  local name=$1 other model_file
+  local name=$1 other model_file server
   [[ $name != kimi-pro ]] || fail 'full Kimi belongs on a dedicated server; see README'
-  need llama-server; need lsof; need nohup; need jq; need curl
+  need lsof; need nohup; need jq; need curl
   lock
   model_info "$name"
   if owned "$name"; then printf '%s already started (PID %s)\n' "$name" "$pid"; return; fi
@@ -55,6 +57,7 @@ start() {
     fi
   done
   model_info "$name"
+  server=$(llama_server_bin) || return 1
   args=(--alias "$alias" --ctx-size 131072 --flash-attn on --parallel 1 --jinja --no-mmproj --host 127.0.0.1 --port "$port")
   if [[ $name == qwen ]]; then
     model_file=${QWEN_GGUF:-}
@@ -64,7 +67,7 @@ start() {
   fi
   if [[ -n $model_file ]]; then [[ -f $model_file ]] || fail "GGUF file missing: $model_file"; args+=(-m "$model_file"); else args+=(-hf "$repo"); fi
   printf 'Starting %s; first launch can download large weights. Log: %s\n' "$name" "$STATE/$name.log" >&2
-  nohup llama-server "${args[@]}" </dev/null >>"$STATE/$name.log" 2>&1 &
+  nohup "$server" "${args[@]}" </dev/null >>"$STATE/$name.log" 2>&1 &
   local child=$! snapshot
   # Let the shell exec the server before capturing its identity.
   sleep 1
@@ -129,6 +132,7 @@ Usage: scripts/llm.sh COMMAND [MODEL] [ARGS]
   logs qwen|kimi           Follow managed server log
   choose [qwen|kimi|kimi-local|kimi-pro-local|kimi-cloud]
   code [same choices]      Launch OpenCode V2 mini (or run) in current directory
+  server-bin               Print the exact source-built llama-server path
   cloud-check              Check NVIDIA with a tiny public prompt
 HELP
 }
@@ -138,6 +142,7 @@ case "$cmd" in
   status) need curl; need jq; for name in qwen kimi kimi-pro; do model_info "$name"; state=down; if ready "$name"; then state=ready; elif owned "$name"; then state=starting-or-unhealthy; fi; printf '%-10s port=%s %s\n' "$name" "$port" "$state"; done ;;
   wait) need curl; need jq; model_info "$target"; deadline=$((SECONDS+300)); while (( SECONDS < deadline )); do if ready "$target"; then printf '%s ready\n' "$target"; exit 0; fi; if [[ -e "$STATE/$target.pid" ]] && ! owned "$target"; then fail 'server exited; inspect log'; fi; sleep 1; done; fail 'readiness timeout; inspect logs and retry' ;;
   logs) model_info "$target"; exec tail -n 100 -f "$STATE/$target.log" ;;
+  server-bin) llama_server_bin ;;
   cloud-check) cloud_check ;;
   choose) need curl; need jq; choose "$target" ;;
   code) need curl; need jq; need opencode; selected=$(choose "$target"); printf 'Selected %s\n' "$selected" >&2; [[ $selected != nvidia/* ]] || printf 'Cloud selected: prompts and repository context may leave this Mac.\n' >&2; export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"; export no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}"; if [[ $# -gt 1 ]]; then shift 2; else shift; fi; mode=mini; case "${1:-}" in run|mini) mode=$1; shift;; esac; for arg in "$@"; do case "$arg" in -m|--model|--model=*|-m*|--server|--server=*) fail 'model/server override not permitted; select model with code argument';; esac; done; exec opencode "$mode" --standalone --model "$selected" "$@" ;;

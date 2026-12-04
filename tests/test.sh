@@ -13,6 +13,9 @@ cleanup() {
 trap cleanup EXIT
 export LLM_STATE_DIR="$TMP/state" OPENCODE_CONFIG_DIR="$TMP/config"
 export MOCK_DIR="$TMP" NVIDIA_API_KEY=nvapi-test-only
+export LLAMA_CPP_DIR="$TMP/source checkout"
+unset LLAMA_SERVER_BIN
+mkdir -p "$LLAMA_CPP_DIR/build/bin"
 mkdir -p "$TMP/bin" "$LLM_STATE_DIR"
 export PATH="$TMP/bin:$PATH"
 cat > "$TMP/bin/curl" <<'MOCK'
@@ -125,8 +128,18 @@ printf '%s\n' "$@" > "$MOCK_DIR/llama-args"
 while :; do sleep 0.2; done
 MOCK
 chmod +x "$TMP/bin/lsof" "$TMP/bin/llama-server"
+reject llm server-bin
+reject llm start qwen
+[[ ! -e "$LLM_STATE_DIR/qwen.pid" ]]
+pass 'missing source binary refuses PATH fallback'
+cp "$TMP/bin/llama-server" "$LLAMA_CPP_DIR/build/bin/llama-server"
+assert_eq "$(llm server-bin)" "$LLAMA_CPP_DIR/build/bin/llama-server"
+assert_eq "$(LLAMA_SERVER_BIN="$TMP/bin/llama-server" llm server-bin)" "$TMP/bin/llama-server"
+reject env LLAMA_SERVER_BIN=relative/llama-server "$ROOT/scripts/llm.sh" server-bin
+pass 'source path and explicit absolute binary override'
 llm start qwen
 [[ -s "$LLM_STATE_DIR/qwen.pid" ]]
+grep -F "$LLAMA_CPP_DIR/build/bin/llama-server" "$LLM_STATE_DIR/qwen.identity" >/dev/null
 assert_eq "$(grep -A1 '^--ctx-size$' "$TMP/llama-args" | tail -1)" 131072
 assert_eq "$(grep -A1 '^-hf$' "$TMP/llama-args" | tail -1)" ggml-org/Qwen4-35B-A3B-GGUF:Q6_K
 assert_eq "$(grep -A1 '^--host$' "$TMP/llama-args" | tail -1)" 127.0.0.1

@@ -6,8 +6,8 @@ config_only=0; replace_managed=0
 for opt in "$@"; do case "$opt" in --config-only) config_only=1;; --replace-managed) replace_managed=1;; *) echo 'Usage: setup.sh [--config-only] [--replace-managed]' >&2; exit 2;; esac; done
 if [[ $config_only == 0 ]]; then
   command -v brew >/dev/null || { echo 'Install Homebrew from https://brew.sh first.' >&2; exit 1; }
-  for pkg in llama.cpp opencode jq; do brew list --versions "$pkg" >/dev/null 2>&1 || brew install "$pkg"; done
-  llama-server --version
+  for pkg in cmake git openssl@3 opencode jq; do brew list --versions "$pkg" >/dev/null 2>&1 || brew install "$pkg"; done
+  "$ROOT/scripts/build-llama.sh"
   opencode --version
 fi
 command -v jq >/dev/null || { echo 'jq is required' >&2; exit 1; }

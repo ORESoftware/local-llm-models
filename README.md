@@ -42,7 +42,7 @@ cd local-llm-models
 
 If using the supplied ZIP before repository publication, unzip and run the same commands from the extracted `local-llm-models` directory instead of cloning.
 
-Setup installs missing `llama.cpp`, `opencode`, and `jq` via Homebrew. It does not download model weights; first server start does. `curl`, `lsof`, `ps` and Bash are included with macOS. Reserve approximately 100 GB free SSD space for both local models plus cache/headroom. A recent llama.cpp build with Qwen4 support is essential; run `llama-server --version`. If the installed build is too old, try `brew upgrade llama.cpp` or `brew reinstall --HEAD llama.cpp`. Check upstream help for the model's lazy-loading flags. No need for Ollama or a cloud subscription to use local models.
+Setup installs missing `cmake`, `git`, `openssl@3`, `opencode`, and `jq` via Homebrew and builds upstream llama.cpp from source in `~/src/llama.cpp-qwen4`. It does not download model weights; first server start does. `curl`, `lsof`, `ps` and Bash are included with macOS. Reserve approximately 100 GB free SSD space for both local models plus cache/headroom. The launcher uses the source-built binary, not the older Homebrew binary. Check upstream help for the model's lazy-loading flags. No need for Ollama or a cloud subscription to use local models.
 
 The config uses OpenCode **V2**. Setup writes or merges `~/.config/opencode/opencode.json` (honoring `OPENCODE_CONFIG_DIR` and `XDG_CONFIG_HOME`); existing strict V2 JSON is backed up. Existing unrelated providers and default model are preserved. Conflicting provider IDs, legacy `provider` config, and JSONC files are refused rather than silently overwritten. If your existing V2 config contains earlier versions of these four provider entries, opt in to replacing only those entries:
 
@@ -51,6 +51,33 @@ The config uses OpenCode **V2**. Setup writes or merges `~/.config/opencode/open
 ```
 
 For JSONC or V1, merge `config/opencode.json` manually after migrating to V2. The wrapper explicitly selects its requested model, regardless of your existing default. OpenCode V2 does not accept --model on the bare root command. The launcher defaults to `opencode mini --standalone --model <provider/model>` (minimal interactive UI), and uses `opencode run --standalone --model <provider/model>` for explicit `run` requests. Standalone mode ensures the private server inherits the current environment. For the full-screen interface use `opencode --standalone` and select the model manually with `/models`; do not pass --model to the root command. Project-specific configuration can still override provider settings; inspect it before using the wrapper with confidential data.
+
+## llama.cpp source build and updates (Apple Silicon)
+
+The checkout is `~/src/llama.cpp-qwen4`; the binary is `~/src/llama.cpp-qwen4/build/bin/llama-server`. Setup invokes the source build helper automatically. If necessary install Xcode command line tools first.
+
+```bash
+xcode-select --install
+brew install cmake git openssl@3
+./scripts/build-llama.sh
+./scripts/llm.sh server-bin
+"$(./scripts/llm.sh server-bin)" --version
+```
+
+Equivalent manual build (clone only if absent):
+
+```bash
+mkdir -p ~/src
+cd ~/src
+git clone https://github.com/ggml-org/llama.cpp.git llama.cpp-qwen4
+cd llama.cpp-qwen4
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_METAL=ON -DLLAMA_BUILD_SERVER=ON -DLLAMA_OPENSSL=ON
+cmake --build build --config Release -j "$(sysctl -n hw.logicalcpu)"
+```
+
+Stop local inference servers before rebuilding. Run `./scripts/build-llama.sh` again to fetch upstream master and rebuild incrementally. It refuses dirty, divergent, non-master or unrelated checkouts. It does not install over Homebrew or modify PATH. The build prints the exact commit and version. Set `LLAMA_BUILD_JOBS=8` for fewer compiler jobs, `LLAMA_CPP_DIR` for another absolute checkout path, or `LLAMA_SERVER_BIN` to explicitly select an absolute executable. Otherwise the launcher fails if the source-built binary is missing, with no PATH fallback. The dedicated Kimi Pro server helper still uses that server's own llama-server on PATH.
+
+Already built manually at the default path? Use `./scripts/setup.sh --config-only --replace-managed`, then `./scripts/llm.sh start qwen`. The initial model download occurs at startup; the model quantizations and 128K context are unchanged.
 
 ## Run from any project
 
